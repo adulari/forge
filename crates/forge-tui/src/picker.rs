@@ -97,11 +97,49 @@ pub struct Picker {
     pub alt: bool,
     /// `alt` as it stood when the picker last closed.
     pub last_alt: bool,
+    // selected index, physical offset, selected height, viewport capacity
+    model_scroll: std::cell::Cell<(usize, usize, usize, usize)>,
 }
 
 impl Picker {
+    pub(crate) fn model_viewport(&self, selected: usize, height: usize, cap: usize) -> usize {
+        let (previous, offset, _, _) = self.model_scroll.get();
+        let offset = if previous == selected {
+            offset.min(height.saturating_sub(cap))
+        } else {
+            0
+        };
+        self.model_scroll.set((selected, offset, height, cap));
+        offset
+    }
+    fn model_page(&self, down: bool) -> bool {
+        if !matches!(
+            self.kind,
+            Some(PickerKind::Models | PickerKind::ModelPin | PickerKind::ModelRung)
+        ) {
+            return false;
+        }
+        let (selected, offset, height, cap) = self.model_scroll.get();
+        if selected != self.selected || cap == 0 || height <= cap {
+            return false;
+        }
+        let next = if down {
+            offset.saturating_add(cap).min(height - cap)
+        } else {
+            offset.saturating_sub(cap)
+        };
+        if next == offset {
+            return false;
+        }
+        self.model_scroll.set((selected, next, height, cap));
+        true
+    }
+    fn reset_model_scroll(&self) {
+        self.model_scroll.set((0, 0, 0, 0));
+    }
     pub fn open_with(&mut self, kind: PickerKind, heading: &str, rows: Vec<PickerRow>) {
         self.open = true;
+        self.reset_model_scroll();
         self.kind = Some(kind);
         self.haystacks = rows.iter().map(haystack).collect();
         self.base_len = rows.len();
@@ -114,6 +152,7 @@ impl Picker {
 
     pub fn close(&mut self) {
         self.open = false;
+        self.reset_model_scroll();
         self.kind = None;
         self.last_alt = std::mem::take(&mut self.alt);
         self.rows.clear();
@@ -164,21 +203,31 @@ impl Picker {
 
     /// Jump to the first row.
     pub fn home(&mut self) {
+        self.reset_model_scroll();
         self.selected = 0;
     }
 
     /// Jump to the last (filtered) row.
     pub fn end(&mut self) {
+        self.reset_model_scroll();
         self.selected = self.matches().len().saturating_sub(1);
     }
 
     /// Move the selection up by a page of `rows`.
     pub fn page_up(&mut self, rows: usize) {
+        if self.model_page(false) {
+            return;
+        }
+        self.reset_model_scroll();
         self.selected = self.selected.saturating_sub(rows.max(1));
     }
 
     /// Move the selection down by a page of `rows`, stopping on the last (filtered) row.
     pub fn page_down(&mut self, rows: usize) {
+        if self.model_page(true) {
+            return;
+        }
+        self.reset_model_scroll();
         let n = self.matches().len();
         if n > 0 {
             self.selected = (self.selected + rows.max(1)).min(n - 1);
@@ -186,10 +235,12 @@ impl Picker {
     }
 
     pub fn move_up(&mut self) {
+        self.reset_model_scroll();
         self.selected = self.selected.saturating_sub(1);
     }
 
     pub fn move_down(&mut self) {
+        self.reset_model_scroll();
         let n = self.matches().len();
         if n > 0 {
             self.selected = (self.selected + 1).min(n - 1);
@@ -198,6 +249,7 @@ impl Picker {
 
     /// Re-clamp the selection after the filtered list shrinks.
     pub fn clamp(&mut self) {
+        self.reset_model_scroll();
         let n = self.matches().len();
         if n == 0 {
             self.selected = 0;
