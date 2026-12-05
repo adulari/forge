@@ -311,6 +311,36 @@ mod tests {
     }
 
     #[test]
+    fn large_catalog_filters_full_ids_and_keeps_the_selected_model() {
+        let mut p = Picker::default();
+        let rows = (0..5_000)
+            .map(|index| PickerRow {
+                id: format!("custom::provider/very-long-model-name-{index:04}"),
+                title: format!("model {index}"),
+                subtitle: "available".into(),
+            })
+            .collect();
+        p.open_with(PickerKind::ModelPin, "models", rows);
+        p.end();
+        assert_eq!(p.selected, 4_999);
+        p.query = "VERY-LONG-MODEL-NAME-4321".into();
+        p.clamp();
+        assert_eq!(p.matches().len(), 1);
+        assert_eq!(
+            p.selected_row().unwrap().id,
+            "custom::provider/very-long-model-name-4321"
+        );
+        p.model_viewport(0, 12, 3);
+        p.page_down(3);
+        assert_eq!(p.selected, 0);
+        assert_eq!(p.model_viewport(0, 12, 3), 3);
+        assert_eq!(
+            p.selected_row().unwrap().id,
+            "custom::provider/very-long-model-name-4321"
+        );
+    }
+
+    #[test]
     fn typing_on_the_rewind_actions_never_filters_and_survives_close() {
         let mut p = Picker::default();
         p.open_with(
