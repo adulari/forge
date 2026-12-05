@@ -435,6 +435,7 @@ pub use category::command_category;
 pub use crate::picker::{Picker, PickerKind, PickerRow};
 #[path = "commands/palette.rs"]
 mod palette;
+pub use palette::SkillScroll;
 pub use palette::{
     arg_values, command_action, filter_commands, AtPathPicker, CommandCenter, Palette,
     PaletteEntry, COMMAND_GROUPS,
