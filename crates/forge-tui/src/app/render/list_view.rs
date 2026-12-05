@@ -16,8 +16,8 @@ use crate::theme::glyphs::g;
 use crate::theme::styles;
 
 mod adaptive;
-use adaptive::{model_body, skill_body};
 pub(crate) use adaptive::{has_skills, skill_desired_height};
+use adaptive::{model_body, skill_body};
 #[cfg(test)]
 use adaptive::{model_lines, skill_item_lines};
 
