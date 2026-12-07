@@ -9,13 +9,26 @@ fn should_refresh_opencode_go_quota(mock: bool, pin: Option<&str>) -> bool {
     should_refresh_codex_quota(mock, pin)
 }
 
-/// The pin a session starts with: `--model` if given, else the pin stored on the session being
-/// resumed (`forge import claude-session` and daemon sessions store one).
-fn pin_or_stored(store: &Store, pin: Option<String>, resume: Option<&str>) -> Option<String> {
-    pin.or_else(|| {
-        let id = resolve_session(store, resume?).ok()?;
-        store.session_pinned_model(&id).ok().flatten()
-    })
+/// Explicit CLI pin wins; a resumed session retains its pin, including Mesh.
+/// Only a fresh session reads the user preference. Assigned UUIDs already carry a snapshot.
+fn pin_or_stored(
+    store: &Store,
+    pin: Option<String>,
+    resume: Option<&str>,
+) -> Result<Option<String>> {
+    if pin.is_some() {
+        tracing::debug!(origin = "explicit_cli", requested = ?pin, "initial model selection");
+        return Ok(pin);
+    }
+    if let Some(resume) = resume {
+        let id = resolve_session(store, resume)?;
+        let model = store.session_pinned_model(&id)?;
+        tracing::debug!(origin = "session_pin", session_id = %id, requested = ?model, "initial model selection");
+        return Ok(model);
+    }
+    let preference = store.user_model_preference()?;
+    tracing::debug!(origin = "user_preference_or_default", ?preference, "initial model selection");
+    Ok(preference.pin())
 }
 
 /// The members of a `--model` value. `--model a,b` pins a SET — the flag documents this — so every
@@ -283,7 +296,7 @@ pub(crate) async fn build_session_with_self_mcp(
 
     // A resumed session that carries a stored model pin (`forge import claude-session`, daemon
     // sessions) keeps it; `--model` on the command line wins.
-    let pin = pin_or_stored(&store, pin, resume.as_deref());
+    let pin = pin_or_stored(&store, pin, resume.as_deref())?;
     // Normalize before any provider-specific startup work so a pinned session only initializes
     // the provider it can actually use.
     let pin = pin.map(|p| pin_members(&p).join(","));
@@ -443,10 +456,13 @@ pub(crate) async fn build_session_with_self_mcp(
             forge_provider::set_conversation_id(&full);
         }
     }
+    // Session state owns the mutable pin. Baking an initial user pin into the router
+    // would make an explicit Mesh selection revert to that old pin on the next turn.
+    // The mock router retains its own offline stand-in, not a previous user choice.
     let (provider, router) = build_provider_and_router(
         &config,
         mock,
-        pin,
+        None,
         catalog.clone(),
         ctx_windows,
         repo_boosts,
@@ -568,8 +584,8 @@ pub(crate) async fn build_session_with_self_mcp(
     }
     // The router alone honoring the pin left the session itself unpinned: the statusline read
     // "mesh auto", and since nothing was stored, the next resume really did drop it.
-    if let Some(pin) = session_pin {
-        session.pin_model(Some(pin));
+    if session_pin.is_some() {
+        session.apply_session_model(session_pin)?;
     }
     // Seed the effort pin from config if set (`mesh.default_effort`), unless the resumed session
     // already carries one: the default must not overwrite an effort the user chose.
@@ -774,16 +790,41 @@ mod tests {
             .unwrap();
         let prefix = &id[..8];
         assert_eq!(
-            pin_or_stored(&store, None, Some(prefix)).as_deref(),
+            pin_or_stored(&store, None, Some(prefix)).unwrap().as_deref(),
             Some("claude-cli::claude-opus-5-5")
         );
         assert_eq!(
-            pin_or_stored(&store, Some("claude-cli::haiku".into()), Some(prefix)).as_deref(),
+            pin_or_stored(&store, Some("claude-cli::haiku".into()), Some(prefix)).unwrap().as_deref(),
             Some("claude-cli::haiku"),
             "--model wins"
         );
-        assert_eq!(pin_or_stored(&store, None, Some(&other[..8])), None);
-        assert_eq!(pin_or_stored(&store, None, None), None);
+        assert_eq!(pin_or_stored(&store, None, Some(&other[..8])).unwrap(), None);
+        assert_eq!(pin_or_stored(&store, None, None).unwrap(), None);
+    }
+
+    #[test]
+    fn model_preference_fresh_assigned_resume_override_and_mesh() {
+        let store = Store::open_in_memory().unwrap();
+        let a = store.create_session("/fixture/a", "default").unwrap();
+        let mesh = store.create_session("/fixture/mesh", "default").unwrap();
+        store.remember_user_model(&a, Some("fixture::a")).unwrap();
+        assert_eq!(
+            pin_or_stored(&store, None, None).unwrap().as_deref(),
+            Some("fixture::a")
+        );
+        let assigned = "550e8400-e29b-41d4-a716-446655440000";
+        super::super::print_run::create_session_with_id(
+            &store, assigned, Some(forge_types::PermissionMode::Plan),
+        ).unwrap();
+        store.remember_user_model(&mesh, Some("fixture::b")).unwrap();
+        assert_eq!(pin_or_stored(&store, None, Some(assigned)).unwrap().as_deref(), Some("fixture::a"));
+        assert_eq!(pin_or_stored(&store, None, None).unwrap().as_deref(), Some("fixture::b"));
+        assert_eq!(pin_or_stored(&store, Some("fixture::c".into()), None).unwrap().as_deref(), Some("fixture::c"));
+        assert_eq!(pin_or_stored(&store, None, None).unwrap().as_deref(), Some("fixture::b"));
+        store.remember_user_model(&mesh, None).unwrap();
+        assert_eq!(pin_or_stored(&store, None, None).unwrap(), None);
+        assert_eq!(pin_or_stored(&store, None, Some(&a)).unwrap().as_deref(), Some("fixture::a"));
+        assert_eq!(pin_or_stored(&store, None, Some(&mesh)).unwrap(), None);
     }
 
     fn stdio_server(name: &str, command: &str, args: &[&str]) -> forge_config::McpServerConfig {
