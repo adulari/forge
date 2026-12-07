@@ -144,9 +144,18 @@ pub(crate) async fn run(req: RunRequest) -> Result<()> {
     // `--usage-json` reports THIS process's session, so a run handed to the daemon would leave
     // the caller with nothing to read. The same holds for `-p` and every flag the daemon cannot
     // honour (`local_only`), and for `--resume`/`--continue`, whose session lives here.
+    // Publishing a fresh CLI invocation must carry the same user preference as a
+    // local invocation. Never alter a historical pin or turn an override into a preference.
+    let fleet_pin = if !mock && !local_only && !output_format.is_machine()
+        && resume.is_none() && pin.is_none() && !print && !carries_skill && usage_json.is_none()
+    {
+        open_store()?.user_model_preference()?.pin()
+    } else {
+        pin.clone()
+    };
     if let Some(session_id) = maybe_publish_run_to_fleet(
         &prompt,
-        pin.as_deref(),
+        fleet_pin.as_deref(),
         publish_to_fleet,
         local_only || print || carries_skill || usage_json.is_some() || resume.is_some(),
         output_format,
