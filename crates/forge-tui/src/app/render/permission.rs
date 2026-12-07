@@ -183,7 +183,11 @@ fn short_path(path: &str) -> String {
         if let Ok(rest) = std::path::Path::new(path).strip_prefix(&cwd) {
             let rest = rest.to_string_lossy();
             if !rest.is_empty() {
-                return rest.into_owned();
+                return if cfg!(windows) {
+                    rest.replace('\\', "/")
+                } else {
+                    rest.into_owned()
+                };
             }
         }
     }
@@ -191,12 +195,7 @@ fn short_path(path: &str) -> String {
 }
 
 fn tilde(path: &str) -> String {
-    match std::env::var("HOME") {
-        Ok(home) if !home.is_empty() && path.starts_with(&home) => {
-            format!("~{}", &path[home.len()..])
-        }
-        _ => path.to_string(),
-    }
+    super::super::card_text::shorten(path)
 }
 
 /// The pending call's raw arguments: the newest card of that tool (fullscreen), else the call
