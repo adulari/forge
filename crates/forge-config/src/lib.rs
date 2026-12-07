@@ -3793,6 +3793,9 @@ pub fn is_non_chat_model(id: &str) -> bool {
         "imagen",
         "veo-",
         "veo3",
+        // Provider-qualified bare Veo IDs (for example veo-free/veo).
+        "veo-free/veo",
+        "seedance",
         "lyria",
         "nano-banana",
         "grok-imagine",
@@ -3827,6 +3830,8 @@ pub fn is_non_chat_model(id: &str) -> bool {
         "llama-guard",
         "shieldgemma",
         "guard-",
+        "gpt-oss-safeguard",
+        "nemoguard",
     ];
     DENY.iter().any(|p| l.contains(p))
 }
@@ -5130,6 +5135,15 @@ auto = "local"
             "xai-oauth::grok-imagine-video",
             "qwencloud::wan2.7-image-pro",
             "qwencloud::wan2.7-image",
+            "omniroute::aihorde/stable_diffusion",
+            "omniroute::aihorde/stable_diffusion_2.1",
+            "omniroute::aihorde/stable_diffusion_inpainting",
+            "omniroute::aihorde/waifu_diffusion",
+            "omniroute::veo-free/seedance",
+            "omniroute::veo-free/veo",
+            "omniroute::nvidia/nvidia/llama-3.1-nemoguard-8b-topic-control",
+            "omniroute::nvidia/nvidia/llama-3.1-nemotron-safety-guard-8b-v3",
+            "omniroute::openrouter/openai/gpt-oss-safeguard-20b",
         ] {
             assert!(is_non_chat_model(id), "{id} should be non-chat");
         }
@@ -5144,6 +5158,7 @@ auto = "local"
             "openrouter::qwen/qwen3.5-397b-a17b",
             "xai-oauth::grok-4.3",
             "xai-oauth::grok-build-0.1",
+            "openrouter::openai/gpt-oss-120b",
         ] {
             assert!(!is_non_chat_model(id), "{id} is a chat model, must be kept");
         }
