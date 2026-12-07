@@ -77,7 +77,15 @@ impl Session {
                 return Err(refused);
             }
         }
-        self.pin_model(to);
+        if matches!(source, "command" | "picker") {
+            if let Err(error) = self.remember_manual_model(to) {
+                let message = format!("model selection not saved: {error}");
+                self.presenter.emit(PresenterEvent::Warning(message.clone()));
+                return Err(message);
+            }
+        } else {
+            self.pin_model(to);
+        }
         self.fire_post_model_switch(&target, fields).await;
         Ok(())
     }
