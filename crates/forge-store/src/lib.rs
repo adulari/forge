@@ -68,6 +68,8 @@ mod provenance_store;
 mod quota_store;
 mod schema;
 mod session_catalog_store;
+mod user_model_preference;
+pub use user_model_preference::UserModelPreference;
 mod session_delete_store;
 pub use session_delete_store::{DeleteTarget, SessionDeletePreview, SessionDeleteReport};
 mod session_import_store;
@@ -432,7 +434,8 @@ type SharedRegistry =
 #[cfg(unix)]
 type FileIdentity = (u64, u64);
 #[cfg(not(unix))]
-type FileIdentity = ();
+#[derive(PartialEq, Eq)]
+enum FileIdentity {}
 
 #[cfg(unix)]
 fn file_identity(path: &Path) -> Option<FileIdentity> {
@@ -6057,6 +6060,7 @@ mod tests {
         std::fs::remove_dir_all(&dir).ok();
     }
 
+    #[cfg(unix)]
     #[test]
     fn open_shared_reuses_the_pool_while_a_handle_lives_and_lets_it_go_after() {
         use std::sync::Arc;
@@ -6102,6 +6106,22 @@ mod tests {
         std::fs::remove_dir_all(&dir).ok();
     }
 
+    #[cfg(not(unix))]
+    #[test]
+    fn open_shared_does_not_reuse_a_pool_without_file_identity() {
+        let dir = std::env::temp_dir().join(forge_types::new_id());
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("shared.db");
+        let first = Store::open_shared(&path).unwrap();
+        let second = Store::open_shared(&path).unwrap();
+        assert!(!std::sync::Arc::ptr_eq(&first.pool, &second.pool));
+        let sid = first.create_session("/repo", "default").unwrap();
+        assert_eq!(second.next_seq_for_session(&sid).unwrap(), 0);
+        drop((first, second));
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[cfg(unix)]
     #[test]
     fn open_shared_does_not_hand_out_the_pool_of_a_replaced_file() {
         use std::sync::Arc;
