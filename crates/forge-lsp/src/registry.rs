@@ -1,14 +1,15 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, OnceLock};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
-use tokio::sync::{Mutex, Semaphore};
+use tokio::sync::Mutex;
 use tracing::{debug, warn};
 
 use forge_config::LspConfig;
 
+pub(crate) use crate::pool::global_permits;
 use crate::server::LspServer;
 use crate::types::{Diagnostic, DiagnosticSeverity};
 
@@ -20,10 +21,6 @@ const BACKOFF_MAX: Duration = Duration::from_secs(600);
 /// A daemon can visit many worktrees over its lifetime; never retain one heavyweight analyzer for
 /// every root it has touched.
 const MAX_SERVER_SLOTS: usize = 4;
-/// Only one heavyweight analyzer process tree may run in Forge at once. Combined with the
-/// per-process-tree resident-memory guard, this makes the configured per-server limit an aggregate
-/// process-wide LSP ceiling as well.
-const MAX_LIVE_SERVERS: usize = 1;
 /// A lightweight rust-analyzer still needs a short cold-start window to load project metadata.
 /// Hot diagnostic requests continue to use the operator-configured timeout.
 const COLD_START_DIAGNOSTIC_TIMEOUT: Duration = Duration::from_secs(12);
@@ -41,11 +38,6 @@ const MAX_CONSECUTIVE_FAILURES: u32 = 5;
 /// own lock so a hung server only blocks callers waiting on that same pair.
 pub(crate) type ServerSlot = Arc<Mutex<ServerEntry>>;
 
-pub(crate) fn global_permits() -> &'static Arc<Semaphore> {
-    static PERMITS: OnceLock<Arc<Semaphore>> = OnceLock::new();
-    PERMITS.get_or_init(|| Arc::new(Semaphore::new(MAX_LIVE_SERVERS)))
-}
-
 /// The live server for one `(language, repo-root)` pair plus its failure backoff.
 ///
 /// Without the backoff, a server that cannot start (a missing rustup component, a broken config)
@@ -59,7 +51,7 @@ pub(crate) struct ServerEntry {
     /// Set once this pair is given up on, holding the reason to report instead of retrying.
     pub(crate) abandoned: Option<String>,
     retry_at: Option<Instant>,
-    last_used: Instant,
+    pub(crate) last_used: Instant,
     idle_generation: u64,
     idle_timer: Option<tokio::task::AbortHandle>,
     pub(crate) permit: Option<tokio::sync::OwnedSemaphorePermit>,
@@ -94,6 +86,16 @@ impl ServerEntry {
         let backoff = failure_backoff(self.consecutive_failures);
         self.retry_at = Some(now + backoff);
         backoff
+    }
+
+    /// Stop the live server (its drop kills the process) and free its capacity permit. Used to
+    /// evict an idle server; the pair restarts lazily on its next request.
+    pub(crate) fn shut_down(&mut self) {
+        if let Some(timer) = self.idle_timer.take() {
+            timer.abort();
+        }
+        self.server = None;
+        self.permit = None;
     }
 
     /// Whether this pair has now failed often enough to stop trying.
@@ -391,7 +393,9 @@ impl LspRegistry {
 
     /// The slot for `key`, creating it. Only the map lookup/insert happens under the
     /// registry-wide lock; the slot's own lock is what serializes spawn/initialize/requests for
-    /// that one (language, repo-root) pair. `None` when every slot is busy.
+    /// that one (language, repo-root) pair. `None` when every slot is busy. When the slot has no
+    /// live server and the process-wide pool is full, the least recently used idle server (any
+    /// language, any registry) is shut down first; see `pool.rs`.
     pub(crate) async fn slot_for(
         &self,
         key: (String, PathBuf),
@@ -422,12 +426,13 @@ impl LspRegistry {
             debug!("lsp: evicting least-recently-used server slot to enforce root limit");
             servers.remove(&evict);
         }
-        Some(
-            servers
-                .entry(key)
-                .or_insert_with(|| Arc::new(Mutex::new(ServerEntry::default())))
-                .clone(),
-        )
+        let slot = servers
+            .entry(key)
+            .or_insert_with(|| Arc::new(Mutex::new(ServerEntry::default())))
+            .clone();
+        drop(servers);
+        crate::pool::prepare(&slot, self.config.memory_limit_mb);
+        Some(slot)
     }
 
     /// Keep analyzer failures visible to callers that intentionally use the historical
@@ -672,6 +677,7 @@ fn percent_encode_path(s: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::pool::{release_reserve, AVAILABLE_MEMORY_OVERRIDE, MAX_LIVE_SERVERS};
     use std::fs;
     use tempfile::TempDir;
 
@@ -1244,7 +1250,8 @@ mod tests {
         );
     }
 
-    /// The live-process cap is process-wide, not one allowance per session registry.
+    /// The live-process cap is process-wide, not one allowance per session registry: a new root in
+    /// another registry evicts the idle least-recently-used server instead of adding a process.
     #[cfg(unix)]
     #[serial_test::serial]
     #[tokio::test]
@@ -1273,13 +1280,19 @@ mod tests {
             let _ = reg.diagnostics_for(&file, Duration::from_millis(200)).await;
             registries.push(reg);
         }
-        wait_for_starts(&attempts, MAX_LIVE_SERVERS).await;
+        let total = MAX_SERVER_SLOTS + 1;
+        wait_for_starts(&attempts, total).await;
         let pids = started_pids(&attempts);
-        assert_eq!(pids.len(), MAX_LIVE_SERVERS);
-        assert!(
-            pids.iter().all(|pid| process_is_alive(*pid)),
-            "the global permit cap must refuse new analyzers rather than exceed the limit"
+        assert_eq!(
+            pids.len(),
+            total,
+            "every new root starts by evicting an idle one"
         );
+        for pid in &pids[..total - MAX_LIVE_SERVERS] {
+            wait_for_process_exit(*pid).await;
+        }
+        let alive = pids.iter().filter(|pid| process_is_alive(**pid)).count();
+        assert_eq!(alive, MAX_LIVE_SERVERS, "the pool must not exceed its size");
     }
 
     /// A daemon may work across many project roots, but must retain only a fixed number of
@@ -1314,12 +1327,193 @@ mod tests {
 
         assert_eq!(reg.server_slot_count().await, MAX_SERVER_SLOTS);
         let pids = started_pids(&attempts);
-        assert_eq!(pids.len(), MAX_LIVE_SERVERS + 1);
+        assert_eq!(pids.len(), MAX_SERVER_SLOTS + 1);
         wait_for_process_exit(pids[0]).await;
         assert!(
             !process_is_alive(pids[0]),
             "the evicted server process must be killed, not retained by an idle timer"
         );
+    }
+
+    #[cfg(unix)]
+    struct PoolFixture {
+        tmp: TempDir,
+        reg: LspRegistry,
+        attempts: PathBuf,
+    }
+
+    #[cfg(unix)]
+    impl PoolFixture {
+        fn new() -> Self {
+            let tmp = TempDir::new().unwrap();
+            let attempts = tmp.path().join("attempts");
+            let fixed = tmp.path().join("fixed");
+            fs::write(&fixed, "").unwrap();
+            let script = tmp.path().join("fake-lsp.sh");
+            write_fake_server(&script, &attempts, &fixed, "file:///unused.rs");
+            let mut servers = std::collections::HashMap::new();
+            for lang in ["rust", "python", "go"] {
+                servers.insert(lang.to_string(), fake_server_entry(&script));
+            }
+            let reg = LspRegistry::from_config(&LspConfig {
+                enabled: true,
+                timeout_ms: 200,
+                servers,
+                ..LspConfig::default()
+            });
+            Self { tmp, reg, attempts }
+        }
+
+        fn file(&self, lang: &str) -> PathBuf {
+            let (marker, name) = match lang {
+                "rust" => ("Cargo.toml", "main.rs"),
+                "python" => ("pyproject.toml", "main.py"),
+                _ => ("go.mod", "main.go"),
+            };
+            let root = self.tmp.path().join(lang);
+            fs::create_dir_all(&root).unwrap();
+            fs::write(root.join(marker), "").unwrap();
+            let file = root.join(name);
+            fs::write(&file, "").unwrap();
+            file
+        }
+
+        async fn use_server(&self, lang: &str) -> u32 {
+            let before = started_pids(&self.attempts).len();
+            let _ = self
+                .reg
+                .diagnostics_for(&self.file(lang), Duration::from_millis(200))
+                .await;
+            let pids = started_pids(&self.attempts);
+            assert!(pids.len() <= before + 1);
+            *pids.last().unwrap()
+        }
+
+        async fn slot(&self, lang: &str) -> ServerSlot {
+            let root = self.file(lang).parent().unwrap().canonicalize().unwrap();
+            self.reg
+                .servers
+                .lock()
+                .await
+                .get(&(lang.to_string(), root))
+                .unwrap()
+                .clone()
+        }
+    }
+
+    #[cfg(unix)]
+    #[serial_test::serial]
+    #[tokio::test]
+    async fn two_languages_are_live_at_once() {
+        AVAILABLE_MEMORY_OVERRIDE.store(u64::MAX, std::sync::atomic::Ordering::SeqCst);
+        release_reserve();
+        let fx = PoolFixture::new();
+        let rust = fx.use_server("rust").await;
+        let python = fx.use_server("python").await;
+        assert_ne!(rust, python);
+        assert!(process_is_alive(rust) && process_is_alive(python));
+        assert_eq!(started_pids(&fx.attempts).len(), 2);
+    }
+
+    #[cfg(unix)]
+    #[serial_test::serial]
+    #[tokio::test]
+    async fn a_third_language_evicts_the_least_recently_used_idle_server() {
+        AVAILABLE_MEMORY_OVERRIDE.store(u64::MAX, std::sync::atomic::Ordering::SeqCst);
+        release_reserve();
+        let fx = PoolFixture::new();
+        let rust = fx.use_server("rust").await;
+        let python = fx.use_server("python").await;
+        let go = fx.use_server("go").await;
+        wait_for_process_exit(rust).await;
+        assert!(
+            !process_is_alive(rust),
+            "the least recently used server must be gone"
+        );
+        assert!(process_is_alive(python) && process_is_alive(go));
+        assert!(fx.slot("rust").await.lock().await.server.is_none());
+    }
+
+    #[cfg(unix)]
+    #[serial_test::serial]
+    #[tokio::test]
+    async fn using_a_server_refreshes_its_recency() {
+        AVAILABLE_MEMORY_OVERRIDE.store(u64::MAX, std::sync::atomic::Ordering::SeqCst);
+        release_reserve();
+        let fx = PoolFixture::new();
+        let rust = fx.use_server("rust").await;
+        let python = fx.use_server("python").await;
+        let _ = fx
+            .reg
+            .diagnostics_for(&fx.file("rust"), Duration::from_millis(200))
+            .await;
+        let go = fx.use_server("go").await;
+        wait_for_process_exit(python).await;
+        assert!(
+            !process_is_alive(python),
+            "the untouched server is the LRU one"
+        );
+        assert!(process_is_alive(rust) && process_is_alive(go));
+    }
+
+    #[cfg(unix)]
+    #[serial_test::serial]
+    #[tokio::test]
+    async fn a_busy_server_is_never_evicted() {
+        AVAILABLE_MEMORY_OVERRIDE.store(u64::MAX, std::sync::atomic::Ordering::SeqCst);
+        release_reserve();
+        let fx = PoolFixture::new();
+        let rust = fx.use_server("rust").await;
+        let python = fx.use_server("python").await;
+
+        let busy_rust = fx.slot("rust").await.lock_owned().await;
+        let go = fx.use_server("go").await;
+        wait_for_process_exit(python).await;
+        assert!(process_is_alive(rust), "the busy server must survive");
+        assert!(!process_is_alive(python), "the idle one is evicted instead");
+        assert!(process_is_alive(go));
+        drop(busy_rust);
+
+        let busy_rust = fx.slot("rust").await.lock_owned().await;
+        let busy_go = fx.slot("go").await.lock_owned().await;
+        let starts = started_pids(&fx.attempts).len();
+        let diags = fx
+            .reg
+            .diagnostics_for(&fx.file("python"), Duration::from_millis(200))
+            .await;
+        assert_eq!(diags[0].code.as_deref(), Some("forge-lsp-unavailable"));
+        assert_eq!(
+            started_pids(&fx.attempts).len(),
+            starts,
+            "no start while both are busy"
+        );
+        assert!(process_is_alive(rust) && process_is_alive(go));
+        drop((busy_rust, busy_go));
+    }
+
+    #[cfg(unix)]
+    #[serial_test::serial]
+    #[tokio::test]
+    async fn tight_memory_keeps_a_single_live_server() {
+        release_reserve();
+        AVAILABLE_MEMORY_OVERRIDE.store(1024 * 1024, std::sync::atomic::Ordering::SeqCst);
+        let fx = PoolFixture::new();
+        let rust = fx.use_server("rust").await;
+        let python = fx.use_server("python").await;
+        wait_for_process_exit(rust).await;
+        assert!(
+            !process_is_alive(rust),
+            "with one permit the pool is exactly today's"
+        );
+        assert!(process_is_alive(python));
+
+        AVAILABLE_MEMORY_OVERRIDE.store(u64::MAX, std::sync::atomic::Ordering::SeqCst);
+        let go = fx.use_server("go").await;
+        assert!(
+            process_is_alive(python) && process_is_alive(go),
+            "pool grows back"
+        );
+        release_reserve();
     }
 
     /// The cause a bare "server closed stdout" hides must survive to the failure path.

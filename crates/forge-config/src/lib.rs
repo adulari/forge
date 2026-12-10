@@ -1382,8 +1382,8 @@ pub struct LspConfig {
     pub timeout_ms: u64,
     /// Maximum resident memory for one analyzer process tree, in MiB. `0` disables the guard.
     ///
-    /// Forge runs at most one analyzer process tree at a time, so this is also the process-wide
-    /// aggregate LSP memory ceiling.
+    /// Forge runs at most two analyzer process trees at a time (one when available memory is below
+    /// two of these limits), so twice this is the process-wide aggregate LSP memory ceiling.
     #[serde(default = "default_lsp_memory_limit_mb")]
     pub memory_limit_mb: u64,
     /// Stop an analyzer after this many idle seconds. A later edit starts it again on demand.

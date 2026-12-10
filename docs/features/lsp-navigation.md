@@ -42,8 +42,7 @@ nothing is inlined.
   empty answer is retried within the budget and then returns `[lsp:unavailable] rust-analyzer is
   still indexing this project; try again`. A missing binary says so and names
   `rustup component add rust-analyzer`.
-- The flag stays default off: the single live-server permit (`MAX_LIVE_SERVERS = 1`, see below) is
-  not yet LRU-evicted, so a default-on tool could starve post-edit diagnostics.
+- The flag stays default off for now (the live-server pool is LRU-evicted, see below).
 - Server choice: `[lsp.servers.python]` if set, else the first of `ty server`,
   `pyright-langserver --stdio`, `basedpyright-langserver --stdio` found on `PATH`.
   `forge doctor` prints the resolved choice.
@@ -60,8 +59,9 @@ nothing is inlined.
   re-sync and the request. On the deadline Forge sends `$/cancelRequest`.
 - Total output is capped at 6 KB. Paths are workspace-relative.
 - Files changed on disk by shell commands or scripts are re-sent to the server before each call.
-- One analyzer process runs at a time (`MAX_LIVE_SERVERS = 1`) and is shared with post-edit
-  diagnostics. Do not lower `lsp.idle_timeout_secs` expecting more capacity.
+- Up to two analyzer processes (`MAX_LIVE_SERVERS = 2`) run at once, shared with post-edit
+  diagnostics; when a third `(language, root)` is needed the least recently used idle one is shut
+  down. See "Live-server pool" in `lsp-diagnostics.md`.
 - Path rules: the built-in secrets deny covers `lsp`. A rule you wrote for `read_file` does not
   apply to the `lsp` tool's `path` argument unless its tool is `lsp` or `*`; inlined source is
   checked against your `read_file` rules regardless.
@@ -70,5 +70,5 @@ nothing is inlined.
 ## Not in v0
 
 `rename_symbol`, `symbols`, Go and TypeScript, a Lattice fallback, prewarm, a prompt line, `[lsp]`
-nav knobs, and LRU eviction of the single live-server permit (needed before this can default on).
+nav knobs.
 Promote the tool to the always-advertised set with `mesh.lean_core_extra = ["lsp"]`.
