@@ -18,6 +18,9 @@ const LIVE_TAIL_TICK: std::time::Duration = std::time::Duration::from_millis(250
 /// A silent command still re-reports at this cadence so the elapsed clock keeps moving.
 const LIVE_TAIL_HEARTBEAT: std::time::Duration = std::time::Duration::from_secs(1);
 
+/// Each diagnostics hint waits up to `[lsp] timeout_ms`; a many-file rename must not stack them.
+const MAX_LSP_HINT_FILES: usize = 5;
+
 /// Drive `fut` (a foreground tool call) while sampling its rolling output tail to the presenter.
 /// The deltas are UI-only; `fut`'s result is returned untouched. A free function so the caller can
 /// lend only its presenter field while the tool future borrows the registry.
@@ -570,7 +573,9 @@ impl Session {
             match outcome {
                 Ok(out) => {
                     // Record what we wrote, so a later restore can warn on a manual edit.
-                    for (path, lsp_pre_edit) in write_paths.iter().zip(lsp_pre_edits) {
+                    for (index, (path, lsp_pre_edit)) in
+                        write_paths.iter().zip(lsp_pre_edits).enumerate()
+                    {
                         let _ = snapshot::record_post_write(
                             &self.checkpoint_root,
                             &self.id,
@@ -605,7 +610,9 @@ impl Session {
                         }
                         // LSP diagnostics for the just-written file (lsp_hints.rs), queued as a
                         // hint so the model self-corrects this turn.
-                        self.queue_lsp_hint(path, lsp_pre_edit).await;
+                        if index < MAX_LSP_HINT_FILES {
+                            self.queue_lsp_hint(path, lsp_pre_edit).await;
+                        }
                     }
                     (
                         permission::append_withheld(out.model, withheld.as_ref()),

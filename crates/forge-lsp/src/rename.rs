@@ -8,16 +8,24 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
-use tokio::time::timeout_at;
 
-use crate::nav::{nav_root, NAV_LANGS};
+use crate::nav::{NavFailure, NavOp, NavPayload};
+use crate::nav_ops::settle;
 use crate::nav_rust;
 use crate::position::{locate_symbol, uri_to_path};
-use crate::registry::{
-    arm_idle_timer, global_permits, initialization_options_for, lang_from_ext, path_to_uri,
-    uses_rust_analyzer_profile, LspRegistry,
-};
-use crate::server::{LspServer, NavError};
+#[cfg(test)]
+use crate::registry::path_to_uri;
+use crate::registry::{arm_idle_timer, LspRegistry};
+use crate::server::NavError;
+
+fn rename_failure(failure: NavFailure) -> RenameFailure {
+    match failure {
+        NavFailure::Unavailable(message) => RenameFailure::Unavailable(message),
+        NavFailure::BadPosition(message) => RenameFailure::BadPosition(message),
+        NavFailure::TimedOut(secs) => RenameFailure::TimedOut(secs),
+        NavFailure::Failed(message) => RenameFailure::Failed(message),
+    }
+}
 
 const RENAME_BUDGET: Duration = Duration::from_secs(15);
 
@@ -216,108 +224,46 @@ impl LspRegistry {
         req: &RenameRequest<'_>,
         deadline: tokio::time::Instant,
     ) -> Result<RenameEdits, RenameFailure> {
-        let lang = lang_from_ext(req.path)
-            .filter(|lang| NAV_LANGS.contains(lang))
-            .ok_or_else(|| RenameFailure::Unavailable(nav_rust::UNSUPPORTED_MSG.into()))?;
-        let text = std::fs::read_to_string(req.path).map_err(|error| {
-            RenameFailure::Failed(format!("cannot read {}: {error}", req.path.display()))
-        })?;
-        let located =
-            locate_symbol(&text, req.line, req.symbol, req.occurrence).map_err(|error| {
-                RenameFailure::BadPosition(format!(
-                    "symbol '{}' not on line {} {error}",
-                    req.symbol, req.line
-                ))
-            })?;
-        let root = nav_root(req.path, req.workspace);
-        nav_rust::gate(lang, &root, forge_config::project_trust::is_trusted)
-            .map_err(RenameFailure::Unavailable)?;
-        let (cmd, args) = self.nav_server(lang).map_err(RenameFailure::Unavailable)?;
-        let server_name = Path::new(&cmd)
-            .file_stem()
-            .map_or_else(|| cmd.clone(), |stem| stem.to_string_lossy().into_owned());
-        let ttl = self.idle_ttl();
-        let rust_profile = uses_rust_analyzer_profile(lang, &cmd);
-        let Some(entry) = self.slot_for((lang.to_string(), root.clone()), ttl).await else {
-            return Err(RenameFailure::Unavailable(
-                "all language-server slots are busy".into(),
-            ));
-        };
-        let mut slot = timeout_at(deadline, entry.clone().lock_owned())
+        let mut opened = self
+            .open_document(req.path, req.workspace, deadline, RENAME_BUDGET, |text| {
+                locate_symbol(text, req.line, req.symbol, req.occurrence).map_err(|error| {
+                    NavFailure::BadPosition(format!(
+                        "symbol '{}' not on line {} {error}",
+                        req.symbol, req.line
+                    ))
+                })
+            })
             .await
-            .map_err(|_| {
-                RenameFailure::Unavailable("language server is busy with another request".into())
-            })?;
-        let generation = slot.touch();
-        arm_idle_timer(&mut slot, entry.clone(), generation, ttl);
-
-        if slot.server.is_none() {
-            let now = Instant::now();
-            if let Some(reason) = slot.abandoned.clone() {
-                return Err(RenameFailure::Unavailable(reason));
-            }
-            if slot.cooling_down(now) {
-                return Err(RenameFailure::Unavailable(format!(
-                    "{lang} language server is recovering from a previous failure"
-                )));
-            }
-            let Ok(permit) = global_permits().clone().try_acquire_owned() else {
-                return Err(RenameFailure::Unavailable(
-                    "the language-server capacity is full".into(),
-                ));
-            };
-            slot.permit = Some(permit);
-            let mut server = match LspServer::spawn_with_memory_limit(
-                &cmd,
-                &args,
-                self.memory_limit_bytes(),
-                rust_profile,
+            .map_err(rename_failure)?;
+        let located = opened.located;
+        let (uri, lang, deadline, server_name) = (
+            opened.uri.clone(),
+            opened.lang,
+            opened.deadline,
+            opened.server_name.clone(),
+        );
+        let server = opened
+            .slot
+            .server
+            .as_mut()
+            .expect("server set by open_document");
+        if opened.cold_start && lang == "rust" {
+            // A server that has not loaded the workspace answers with part of the uses; a rename
+            // computed then would be written as a partial rename.
+            let (_, settled) = settle(
+                server,
+                NavOp::References,
+                &uri,
+                &located,
+                req.symbol,
+                deadline,
+                NavPayload::Locations(Vec::new()),
+                true,
             )
-            .await
-            {
-                Ok(server) => server,
-                Err(error) => {
-                    slot.record_failure(now);
-                    return Err(RenameFailure::Unavailable(format!(
-                        "could not start `{cmd}`: {error}"
-                    )));
-                }
-            };
-            let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
-            let options = initialization_options_for(rust_profile);
-            if let Err(error) = server
-                .initialize_nav(&path_to_uri(&root), remaining, options)
-                .await
-            {
-                slot.record_failure(now);
-                return Err(RenameFailure::Unavailable(format!(
-                    "{lang} language server initialization failed: {error}"
-                )));
+            .await;
+            if !settled {
+                return Err(RenameFailure::Unavailable(nav_rust::INDEXING_MSG.into()));
             }
-            slot.server = Some(server);
-        }
-
-        let uri = path_to_uri(req.path);
-        let server = slot.server.as_mut().expect("server set above");
-        let sync = async {
-            server.resync_from_disk().await?;
-            server.sync_if_changed(&uri, lang, &text).await
-        };
-        let synced = match timeout_at(deadline, sync).await {
-            Ok(done) => done,
-            Err(_) => {
-                slot.record_failure(Instant::now());
-                return Err(RenameFailure::Unavailable(
-                    "language server stopped accepting documents (killed)".into(),
-                ));
-            }
-        };
-        let server = slot.server.as_mut().expect("server set above");
-        if let Err(error) = synced {
-            slot.record_failure(Instant::now());
-            return Err(RenameFailure::Unavailable(format!(
-                "{lang} language server failed: {error}"
-            )));
         }
         let provider = server.capabilities.get("renameProvider").cloned();
         let has_prepare = match &provider {
@@ -332,7 +278,7 @@ impl LspRegistry {
         };
         let position = json!({ "line": located.line0, "character": located.col16 });
         let document = json!({ "uri": uri });
-        let timeout_secs = RENAME_BUDGET.as_secs();
+        let timeout_secs = opened.budget.as_secs();
         let failure = |error: NavError| match error {
             NavError::TimedOut => RenameFailure::TimedOut(timeout_secs),
             NavError::Server(message) => RenameFailure::Refused(message),
@@ -363,10 +309,17 @@ impl LspRegistry {
             )
             .await
             .map_err(failure)?;
-        if lang == "rust" && slot.server.as_ref().is_some_and(LspServer::is_indexing) {
+        if lang == "rust" && server.is_indexing() {
             return Err(RenameFailure::Unavailable(nav_rust::INDEXING_MSG.into()));
         }
         let files = parse_workspace_edit(&answer).map_err(RenameFailure::Refused)?;
+        let generation = opened.slot.touch();
+        arm_idle_timer(
+            &mut opened.slot,
+            opened.entry.clone(),
+            generation,
+            opened.ttl,
+        );
         Ok(RenameEdits {
             server: server_name,
             old_name: renamed_symbol(req.symbol),
@@ -456,5 +409,213 @@ mod tests {
     fn a_dotted_symbol_renames_its_last_segment() {
         assert_eq!(renamed_symbol("pkg.util.helper"), "helper");
         assert_eq!(renamed_symbol(" helper "), "helper");
+    }
+
+    use forge_config::{LspConfig, LspServerEntry};
+    use serial_test::serial;
+
+    struct TrustEnv(Option<std::ffi::OsString>);
+
+    impl TrustEnv {
+        fn set(on: bool) -> Self {
+            let previous = std::env::var_os("FORGE_TRUST_PROJECT");
+            if on {
+                std::env::set_var("FORGE_TRUST_PROJECT", "1");
+            } else {
+                std::env::remove_var("FORGE_TRUST_PROJECT");
+            }
+            Self(previous)
+        }
+    }
+
+    impl Drop for TrustEnv {
+        fn drop(&mut self) {
+            match self.0.take() {
+                Some(value) => std::env::set_var("FORGE_TRUST_PROJECT", value),
+                None => std::env::remove_var("FORGE_TRUST_PROJECT"),
+            }
+        }
+    }
+
+    fn frame(value: &Value) -> Vec<u8> {
+        let body = serde_json::to_vec(value).unwrap();
+        let mut out = format!("Content-Length: {}\r\n\r\n", body.len()).into_bytes();
+        out.extend(body);
+        out
+    }
+
+    fn reply(id: u64, result: Value) -> Value {
+        json!({"jsonrpc": "2.0", "id": id, "result": result})
+    }
+
+    fn status(quiescent: bool) -> Value {
+        json!({"jsonrpc": "2.0", "method": "experimental/serverStatus",
+               "params": {"quiescent": quiescent, "health": "ok"}})
+    }
+
+    fn range(line: u32, from: u32, to: u32) -> Value {
+        json!({"start": {"line": line, "character": from}, "end": {"line": line, "character": to}})
+    }
+
+    /// A registry whose `key` server records its start in `attempts`, replays `frames`, then
+    /// copies everything it is sent into `received`.
+    fn fake(dir: &Path, key: &str, frames: &[Value]) -> LspRegistry {
+        let replay = dir.join("replay");
+        std::fs::write(&replay, frames.iter().flat_map(frame).collect::<Vec<u8>>()).unwrap();
+        let script = format!(
+            "echo started >> {}; cat {}; exec cat > {}",
+            dir.join("attempts").display(),
+            replay.display(),
+            dir.join("received").display()
+        );
+        let mut config = LspConfig::default();
+        config.servers.insert(
+            key.into(),
+            LspServerEntry {
+                command: "/bin/sh".into(),
+                args: vec!["-c".into(), script],
+            },
+        );
+        LspRegistry::from_config_nav(&config)
+    }
+
+    fn request<'a>(path: &'a Path, workspace: &'a Path, symbol: &'a str) -> RenameRequest<'a> {
+        RenameRequest {
+            path,
+            workspace,
+            line: 1,
+            symbol,
+            occurrence: 1,
+            new_name: "renamed",
+        }
+    }
+
+    fn started(dir: &Path) -> bool {
+        std::fs::read_to_string(dir.join("attempts")).is_ok_and(|text| !text.is_empty())
+    }
+
+    async fn received_contains(dir: &Path, needle: &str) -> bool {
+        for _ in 0..100 {
+            if std::fs::read_to_string(dir.join("received")).is_ok_and(|text| text.contains(needle))
+            {
+                return true;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        false
+    }
+
+    #[tokio::test]
+    #[serial]
+    async fn an_untrusted_typescript_project_starts_no_server() {
+        let _trust = TrustEnv::set(false);
+        let dir = tempfile::tempdir().unwrap();
+        let ws = dir.path().canonicalize().unwrap();
+        let file = ws.join("a.ts");
+        std::fs::write(&file, "export function foo() {}\n").unwrap();
+        let registry = fake(
+            dir.path(),
+            "typescript",
+            &[reply(1, json!({"capabilities": {"renameProvider": true}}))],
+        );
+        let err = registry
+            .rename_edits(&request(&file, &ws, "foo"))
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(&err, RenameFailure::Unavailable(m) if m.contains("forge trust")),
+            "{err:?}"
+        );
+        assert!(!started(dir.path()));
+    }
+
+    #[tokio::test]
+    #[serial]
+    async fn mts_and_js_files_reach_a_trusted_server_with_their_language_ids() {
+        let _trust = TrustEnv::set(true);
+        for (name, language_id) in [("a.mts", "typescript"), ("a.js", "javascript")] {
+            let dir = tempfile::tempdir().unwrap();
+            let ws = dir.path().canonicalize().unwrap();
+            let file = ws.join(name);
+            std::fs::write(&file, "export function foo() {}\n").unwrap();
+            let answer = json!({"changes": {path_to_uri(&file): [
+                {"range": range(0, 16, 19), "newText": "renamed"}
+            ]}});
+            let registry = fake(
+                dir.path(),
+                "typescript",
+                &[
+                    reply(1, json!({"capabilities": {"renameProvider": true}})),
+                    reply(2, answer),
+                ],
+            );
+            let edits = registry
+                .rename_edits(&request(&file, &ws, "foo"))
+                .await
+                .unwrap();
+            assert_eq!(edits.files.len(), 1, "{name}");
+            assert!(
+                received_contains(dir.path(), &format!("\"languageId\":\"{language_id}\"")).await,
+                "{name}"
+            );
+        }
+    }
+
+    fn cold_rust_frames(quiescent: bool) -> Vec<Value> {
+        let uri = "file:///w/lib.rs";
+        let refs = json!([{"uri": uri, "range": range(0, 3, 6)}]);
+        let mut frames = vec![
+            reply(1, json!({"capabilities": {"renameProvider": true}})),
+            status(quiescent),
+        ];
+        let polls = if quiescent { 4 } else { 20 };
+        for id in 2..2 + polls {
+            frames.push(reply(id, refs.clone()));
+        }
+        if quiescent {
+            let answer = json!({"changes": {"file:///w/lib.rs": [
+                {"range": range(0, 3, 6), "newText": "renamed"}
+            ]}});
+            frames.push(reply(6, answer));
+        }
+        frames
+    }
+
+    #[tokio::test]
+    #[serial]
+    async fn a_cold_rust_server_that_never_settles_writes_no_rename() {
+        let _trust = TrustEnv::set(true);
+        let dir = tempfile::tempdir().unwrap();
+        let ws = dir.path().canonicalize().unwrap();
+        let file = ws.join("lib.rs");
+        std::fs::write(&file, "fn foo() {}\n").unwrap();
+        let registry = fake(dir.path(), "rust", &cold_rust_frames(false));
+        let deadline = tokio::time::Instant::now() + Duration::from_millis(1500);
+        let err = registry
+            .rename_inner(&request(&file, &ws, "foo"), deadline)
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(&err, RenameFailure::Unavailable(m) if m == nav_rust::INDEXING_MSG),
+            "{err:?}"
+        );
+    }
+
+    #[tokio::test]
+    #[serial]
+    async fn a_cold_rust_server_that_settles_returns_the_edits() {
+        let _trust = TrustEnv::set(true);
+        let dir = tempfile::tempdir().unwrap();
+        let ws = dir.path().canonicalize().unwrap();
+        let file = ws.join("lib.rs");
+        std::fs::write(&file, "fn foo() {}\n").unwrap();
+        let registry = fake(dir.path(), "rust", &cold_rust_frames(true));
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(8);
+        let edits = registry
+            .rename_inner(&request(&file, &ws, "foo"), deadline)
+            .await
+            .unwrap();
+        assert_eq!(edits.files.len(), 1);
+        assert_eq!(edits.files[0].1[0].new_text, "renamed");
     }
 }

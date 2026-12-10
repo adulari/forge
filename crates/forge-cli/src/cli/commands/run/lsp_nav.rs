@@ -34,25 +34,37 @@ pub(super) fn build(
                 &rules,
             ) == forge_types::PermissionDecision::Allow
         });
-        let rules = config.permission_rules();
-        forge_tools::rename_tool::register(tools, Arc::clone(&registry), move |path| {
-            let args = serde_json::json!({ "path": path.display().to_string() });
-            let decide = |effect, tool| {
-                forge_core::permission::decide(
-                    forge_types::PermissionMode::Default,
-                    effect,
-                    tool,
-                    &args,
-                    &rules,
-                )
-            };
-            decide(forge_types::SideEffect::ReadOnly, "read_file")
-                == forge_types::PermissionDecision::Allow
-                && decide(forge_types::SideEffect::Write, "edit_file")
-                    != forge_types::PermissionDecision::Deny
-        });
+        forge_tools::rename_tool::register(
+            tools,
+            Arc::clone(&registry),
+            rename_path_allowed(config.permission_rules()),
+        );
     }
     Some(registry)
+}
+
+/// Whether `rename_symbol` may rewrite a file it did not start from: readable, and writable
+/// without a prompt. Judged under `bypass`, where only a deny or a rule-driven ask stands in the
+/// way, so a user's `ask` rule on a path sends the rename to `multi_edit`, which prompts.
+fn rename_path_allowed(
+    rules: Vec<forge_types::PermissionRule>,
+) -> impl Fn(&std::path::Path) -> bool + Send + Sync + 'static {
+    move |path| {
+        let args = serde_json::json!({ "path": path.display().to_string() });
+        let decide = |mode, effect, tool| {
+            forge_core::permission::decide(mode, effect, tool, &args, &rules)
+                == forge_types::PermissionDecision::Allow
+        };
+        decide(
+            forge_types::PermissionMode::Default,
+            forge_types::SideEffect::ReadOnly,
+            "read_file",
+        ) && decide(
+            forge_types::PermissionMode::Bypass,
+            forge_types::SideEffect::Write,
+            "edit_file",
+        )
+    }
 }
 
 #[cfg(test)]
@@ -101,5 +113,21 @@ mod tests {
         let mut tools = ToolRegistry::with_core_tools();
         assert!(build(&config, &mut tools).is_some());
         assert!(tools.get("lsp").is_none());
+    }
+
+    #[test]
+    fn an_ask_rule_on_a_path_stops_the_rename_from_writing_it() {
+        let mut config = Config::default();
+        config.permissions.rules.push(forge_config::RuleConfig {
+            tool: "edit_file".into(),
+            allow: None,
+            ask: Some(forge_config::OneOrMany::One("migrations/**".into())),
+            deny: None,
+            reason: None,
+        });
+        let allowed = rename_path_allowed(config.permission_rules());
+        assert!(allowed(std::path::Path::new("src/app.py")));
+        assert!(!allowed(std::path::Path::new("migrations/0001.py")));
+        assert!(!allowed(std::path::Path::new(".env")));
     }
 }

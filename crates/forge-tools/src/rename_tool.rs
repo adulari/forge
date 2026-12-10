@@ -6,8 +6,10 @@
 //! anything is written, the edits are applied in memory, and the files are then written together,
 //! restoring the earlier ones if a later write fails.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
 use forge_lsp::rename::{apply_edits, RenameFailure, RenameRequest};
@@ -19,6 +21,10 @@ use crate::core_tools::{check_readable_size, confine, lang_from_path, shown};
 use crate::{str_arg, Tool, ToolError, ToolRegistry};
 
 const MAX_FILE_ROWS: usize = 40;
+/// How long a planning outcome stays usable by `run`: the dispatcher calls `preview`,
+/// `write_targets` and `run` back to back, so anything older is a leftover of an abandoned call.
+const KEEP_FOR: Duration = Duration::from_secs(30);
+const MAX_KEPT: usize = 16;
 
 type PathAllowed = Arc<dyn Fn(&Path) -> bool + Send + Sync>;
 
@@ -36,11 +42,18 @@ struct Plan {
     files: Vec<PlannedFile>,
 }
 
+struct Kept {
+    at: Instant,
+    outcome: Result<Plan, ToolError>,
+}
+
 pub struct RenameSymbolTool {
     lsp: Arc<LspRegistry>,
     path_allowed: PathAllowed,
-    /// The plan `preview` or `write_targets` computed, so `run` does not ask the server again.
-    planned: Mutex<Option<(String, Plan)>>,
+    /// What `preview` or `write_targets` planned (a plan or its error), per workspace and args.
+    /// `run` takes its entry as is, so the files the dispatcher checkpointed are the files
+    /// written and a failed plan is never retried behind the checkpoint's back.
+    planned: Mutex<HashMap<String, Kept>>,
 }
 
 /// Register `rename_symbol`. `path_allowed` says whether a file may be rewritten under the
@@ -70,7 +83,9 @@ fn refused(reason: impl std::fmt::Display) -> ToolError {
 }
 
 fn is_identifier(name: &str) -> bool {
-    !name.is_empty() && name.chars().all(|c| c.is_alphanumeric() || c == '_')
+    !name.is_empty()
+        && !name.starts_with(char::is_numeric)
+        && name.chars().all(|c| c.is_alphanumeric() || c == '_')
 }
 
 /// Write every file; on the first failure put the earlier ones back.
@@ -105,7 +120,7 @@ impl RenameSymbolTool {
         Self {
             lsp,
             path_allowed,
-            planned: Mutex::new(None),
+            planned: Mutex::new(HashMap::new()),
         }
     }
 
@@ -215,30 +230,59 @@ impl RenameSymbolTool {
         })
     }
 
-    async fn plan_and_keep(&self, args: &Value) -> Result<(), ToolError> {
-        let key = args.to_string();
-        let fresh = |slot: &Option<(String, Plan)>| {
-            slot.as_ref().is_some_and(|(kept, plan)| {
-                *kept == key && plan.files.iter().all(unchanged_on_disk)
-            })
-        };
-        if fresh(&self.planned.lock().unwrap_or_else(|e| e.into_inner())) {
-            return Ok(());
-        }
-        let plan = self.plan(args).await?;
-        *self.planned.lock().unwrap_or_else(|e| e.into_inner()) = Some((args.to_string(), plan));
-        Ok(())
+    fn key(args: &Value) -> String {
+        format!("{}\n{args}", workspace().display())
     }
 
-    /// The plan `preview`/`write_targets` kept for these exact args, if its files are untouched.
-    fn kept_plan(&self, args: &Value) -> Option<Plan> {
-        let (key, plan) = self
+    /// Plan once per key and keep the outcome; true when it is a plan.
+    async fn plan_and_keep(&self, args: &Value) -> bool {
+        let key = Self::key(args);
+        if let Some(kept) = self
             .planned
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .take()?;
-        let wanted = args.to_string();
-        (key == wanted && plan.files.iter().all(unchanged_on_disk)).then_some(plan)
+            .get(&key)
+            .filter(|kept| kept.at.elapsed() < KEEP_FOR)
+        {
+            match &kept.outcome {
+                Ok(plan) if plan.files.iter().all(unchanged_on_disk) => return true,
+                Ok(_) => {}
+                Err(_) => return false,
+            }
+        }
+        let outcome = self.plan(args).await;
+        let planned = outcome.is_ok();
+        let mut kept = self.planned.lock().unwrap_or_else(|e| e.into_inner());
+        if kept.len() >= MAX_KEPT {
+            kept.clear();
+        }
+        kept.insert(
+            key,
+            Kept {
+                at: Instant::now(),
+                outcome,
+            },
+        );
+        planned
+    }
+
+    fn kept_files(&self, args: &Value) -> Option<Vec<PlannedFile>> {
+        let kept = self.planned.lock().unwrap_or_else(|e| e.into_inner());
+        match &kept.get(&Self::key(args))?.outcome {
+            Ok(plan) => Some(plan.files.clone()),
+            Err(_) => None,
+        }
+    }
+
+    /// What `preview`/`write_targets` kept for these args: a plan or the error it failed with.
+    /// `None` when nothing was kept (or it is a leftover), and `run` plans fresh.
+    fn take_kept(&self, args: &Value) -> Option<Result<Plan, ToolError>> {
+        let kept = self
+            .planned
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&Self::key(args))?;
+        (kept.at.elapsed() < KEEP_FOR).then_some(kept.outcome)
     }
 }
 
@@ -273,8 +317,8 @@ impl Tool for RenameSymbolTool {
     }
 
     fn description(&self) -> &str {
-        "Rename a symbol everywhere it is used, through the language server (Python, and Rust in a \
-         trusted project): every definition, use and import across files in one atomic change. \
+        "Rename a symbol everywhere it is used, through the language server (Python, and Rust, TypeScript and \
+         JavaScript in a trusted project): every definition, use and import across files in one atomic change. \
          Prefer this over multi_edit or sed for renaming a function, class, method, variable or \
          field, because it skips same-named but unrelated identifiers. Give path + line + symbol \
          (the identifier exactly as written on that line, as for lsp) and new_name. All files are \
@@ -300,8 +344,8 @@ impl Tool for RenameSymbolTool {
     }
 
     async fn run(&self, args: &Value) -> Result<String, ToolError> {
-        let plan = match self.kept_plan(args) {
-            Some(plan) => plan,
+        let plan = match self.take_kept(args) {
+            Some(outcome) => outcome?,
             None => self.plan(args).await?,
         };
         if let Some(changed) = plan.files.iter().find(|file| !unchanged_on_disk(file)) {
@@ -323,31 +367,27 @@ impl Tool for RenameSymbolTool {
     }
 
     async fn preview(&self, args: &Value) -> Option<FileDiff> {
-        self.plan_and_keep(args).await.ok()?;
-        let guard = self.planned.lock().unwrap_or_else(|e| e.into_inner());
-        let (_, plan) = guard.as_ref()?;
-        let [file] = plan.files.as_slice() else {
+        if !self.plan_and_keep(args).await {
             return None;
-        };
+        }
+        let [file] = self.kept_files(args)?.try_into().ok()?;
         let path = file.path.display().to_string();
         Some(FileDiff {
             lang: lang_from_path(&path),
             path,
             kind: DiffKind::Modified,
-            old: Some(file.original.clone()),
-            new: Some(file.updated.clone()),
+            old: Some(file.original),
+            new: Some(file.updated),
             binary: false,
         })
     }
 
     async fn write_targets(&self, args: &Value) -> Vec<PathBuf> {
-        if self.plan_and_keep(args).await.is_err() {
+        if !self.plan_and_keep(args).await {
             return Vec::new();
         }
-        let guard = self.planned.lock().unwrap_or_else(|e| e.into_inner());
-        guard
-            .as_ref()
-            .map(|(_, plan)| plan.files.iter().map(|file| file.path.clone()).collect())
+        self.kept_files(args)
+            .map(|files| files.into_iter().map(|file| file.path).collect())
             .unwrap_or_default()
     }
 }
@@ -734,5 +774,135 @@ mod tests {
         );
         assert_eq!(tool.side_effect(), SideEffect::Write);
         assert_eq!(tool.name(), "rename_symbol");
+    }
+
+    #[tokio::test]
+    async fn a_failed_plan_is_not_retried_behind_the_checkpoint() {
+        let _gate = GATE.lock().await;
+        let (dir, ws) = workspace();
+        let (a, b, _) = two_files(&ws);
+        let refusal = json!({"error": {"code": -32600, "message": "still loading"}});
+        let success = json!({"changes": {
+            uri(&a): [edit(0, 4, 10, "renamed")],
+            uri(&b): [edit(1, 0, 6, "renamed")],
+        }});
+        let tool = tool(dir.path(), plain_caps(), &[refusal, success], allow_all());
+        let args = args("a.py", 1, "helper");
+        let targets = crate::SESSION_WORKSPACE
+            .scope(ws.clone(), tool.write_targets(&args))
+            .await;
+        assert!(targets.is_empty());
+        let err = call(&tool, &ws, args).await.unwrap_err();
+        assert!(err.to_string().contains("still loading"), "{err}");
+        assert!(std::fs::read_to_string(&a).unwrap().contains("def helper"));
+        assert!(std::fs::read_to_string(&b).unwrap().contains("helper()"));
+    }
+
+    #[tokio::test]
+    async fn a_kept_plan_whose_file_changed_is_refused_by_run() {
+        let _gate = GATE.lock().await;
+        let (dir, ws) = workspace();
+        let (a, b, _) = two_files(&ws);
+        let answer = json!({"changes": {
+            uri(&a): [edit(0, 4, 10, "renamed")],
+            uri(&b): [edit(1, 0, 6, "renamed")],
+        }});
+        let tool = tool(dir.path(), plain_caps(), &[answer], allow_all());
+        let args = args("a.py", 1, "helper");
+        let targets = crate::SESSION_WORKSPACE
+            .scope(ws.clone(), tool.write_targets(&args))
+            .await;
+        assert_eq!(targets.len(), 2);
+        std::fs::write(
+            &b,
+            "from a import helper
+helper()  # edited
+",
+        )
+        .unwrap();
+        let err = call(&tool, &ws, args).await.unwrap_err();
+        assert!(err.to_string().contains("changed on disk"), "{err}");
+        assert!(std::fs::read_to_string(&a).unwrap().contains("def helper"));
+    }
+
+    #[test]
+    fn identifiers_cannot_start_with_a_digit() {
+        assert!(is_identifier("_a1") && is_identifier("sumAreas"));
+        assert!(!is_identifier("1a") && !is_identifier("") && !is_identifier("a b"));
+    }
+
+    #[tokio::test]
+    async fn plans_are_kept_per_workspace() {
+        let tool = RenameSymbolTool::new(
+            Arc::new(LspRegistry::from_config_nav(&LspConfig::default())),
+            allow_all(),
+        );
+        let args = args("a.py", 1, "helper");
+        let one = crate::SESSION_WORKSPACE
+            .scope(PathBuf::from("/w/one"), async {
+                RenameSymbolTool::key(&args)
+            })
+            .await;
+        let two = crate::SESSION_WORKSPACE
+            .scope(PathBuf::from("/w/two"), async {
+                RenameSymbolTool::key(&args)
+            })
+            .await;
+        assert_ne!(one, two);
+        assert!(tool.take_kept(&args).is_none());
+    }
+
+    #[tokio::test]
+    async fn a_real_typescript_server_renames_across_two_files_without_node_modules() {
+        let _gate = GATE.lock().await;
+        if forge_lsp::registry::which("typescript-language-server").is_none()
+            || forge_lsp::registry::which("tsserver").is_none()
+        {
+            eprintln!("skipped: no typescript-language-server or tsserver on PATH");
+            return;
+        }
+        let previous = std::env::var_os("FORGE_TRUST_PROJECT");
+        std::env::set_var("FORGE_TRUST_PROJECT", "1");
+        let (_dir, ws) = workspace();
+        std::fs::write(
+            ws.join("tsconfig.json"),
+            r#"{"compilerOptions": {"strict": true, "module": "esnext", "target": "es2020"}, "include": ["src"]}"#,
+        )
+        .unwrap();
+        std::fs::create_dir(ws.join("src")).unwrap();
+        let (shape, app) = (ws.join("src/shape.ts"), ws.join("src/app.ts"));
+        std::fs::write(
+            &shape,
+            "export function totalArea(xs: number[]): number {\n  return xs.reduce((a, b) => a + b, 0);\n}\n",
+        )
+        .unwrap();
+        std::fs::write(
+            &app,
+            "import { totalArea } from './shape';\n\nexport const one = totalArea([1, 2]);\nexport const two = totalArea([3]);\n",
+        )
+        .unwrap();
+        let tool = RenameSymbolTool::new(
+            Arc::new(LspRegistry::from_config_nav(&LspConfig::default())),
+            allow_all(),
+        );
+        let mut request = args("src/shape.ts", 1, "totalArea");
+        request["new_name"] = json!("sumAreas");
+        let outcome = call(&tool, &ws, request).await;
+        match previous {
+            Some(value) => std::env::set_var("FORGE_TRUST_PROJECT", value),
+            None => std::env::remove_var("FORGE_TRUST_PROJECT"),
+        }
+        let out = outcome.unwrap();
+        assert!(
+            out.starts_with("renamed totalArea -> sumAreas: 4 edits in 2 files"),
+            "{out}"
+        );
+        for file in [&shape, &app] {
+            let text = std::fs::read_to_string(file).unwrap();
+            assert!(
+                !text.contains("totalArea") && text.contains("sumAreas"),
+                "{text}"
+            );
+        }
     }
 }

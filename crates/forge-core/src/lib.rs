@@ -5405,6 +5405,8 @@ mod tests {
     mod droid_loop_tests;
     #[path = "hashline_edit.rs"]
     mod hashline_edit_tests;
+    #[path = "multi_file_write.rs"]
+    mod multi_file_write_tests;
 
     #[path = "goal_evaluator.rs"]
     mod goal_evaluator_tests;
