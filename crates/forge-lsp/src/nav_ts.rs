@@ -9,6 +9,10 @@ pub(crate) const MISSING_MSG: &str = "typescript-language-server is not on PATH 
 pub(crate) const LOADING_MSG: &str =
     "typescript-language-server is still loading this project; try again in a few seconds";
 
+/// Extra time the first request to a newly started server may take: with the syntax server off it
+/// waits for the project to load (about 8 s for a 1,200-file React Native app on a busy laptop).
+pub(crate) const COLD_LOAD: std::time::Duration = std::time::Duration::from_secs(20);
+
 const ROOT_MARKERS: [&str; 3] = ["tsconfig.json", "jsconfig.json", "package.json"];
 
 pub(crate) fn is_ts_lang(lang: &str) -> bool {
@@ -49,19 +53,28 @@ pub(crate) fn gate(lang: &str, root: &Path, trusted: impl Fn(&Path) -> bool) -> 
     Ok(())
 }
 
-/// typescript-language-server refuses to start for a project without its own `typescript`
-/// install (no `node_modules`: a fresh clone, a scripts folder). Point it at the one behind
-/// `tsserver` on `PATH` so navigation still works there. `None` when the project has its own, or
-/// when there is no global one either (the server then says what is missing).
-pub(crate) fn initialization_options(root: &Path) -> Option<serde_json::Value> {
-    if root
+/// Options for typescript-language-server.
+///
+/// `useSyntaxServer: never`: by default a second, syntax-only tsserver answers while the real one
+/// loads the project, and it answers wrongly without saying so (a cold `hover` says `any`,
+/// `symbols` lists only the open file, `definition` stops at the import line). With it off the
+/// first request waits for the loaded project instead.
+///
+/// `path`: the server refuses to start for a project without its own `typescript` install (no
+/// `node_modules`: a fresh clone, a scripts folder), so it is pointed at the one behind `tsserver`
+/// on `PATH`. Left out when the project has its own, or when there is no global one either (the
+/// server then says what is missing).
+pub(crate) fn initialization_options(root: &Path) -> serde_json::Value {
+    let mut tsserver = serde_json::json!({ "useSyntaxServer": "never" });
+    let own = root
         .ancestors()
-        .any(|dir| dir.join("node_modules/typescript/lib/tsserver.js").exists())
-    {
-        return None;
+        .any(|dir| dir.join("node_modules/typescript/lib/tsserver.js").exists());
+    if !own {
+        if let Some(lib) = crate::registry::which("tsserver").and_then(|l| global_tsserver(&l)) {
+            tsserver["path"] = serde_json::json!(lib);
+        }
     }
-    global_tsserver(crate::registry::which("tsserver")?.as_path())
-        .map(|lib| serde_json::json!({ "tsserver": { "path": lib } }))
+    serde_json::json!({ "tsserver": tsserver })
 }
 
 /// `<package>/lib/tsserver.js` for a `tsserver` launcher (`<package>/bin/tsserver`, usually
@@ -161,7 +174,10 @@ mod tests {
         std::fs::create_dir_all(&root).unwrap();
         std::fs::create_dir_all(&lib).unwrap();
         std::fs::write(lib.join("tsserver.js"), "").unwrap();
-        assert_eq!(initialization_options(&root), None);
+        assert_eq!(
+            initialization_options(&root),
+            serde_json::json!({ "tsserver": { "useSyntaxServer": "never" } })
+        );
     }
 
     #[test]

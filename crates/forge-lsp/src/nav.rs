@@ -28,7 +28,7 @@ use crate::server::{LspServer, NavError};
 pub const NAV_LANGS: [&str; 4] = ["python", "rust", "typescript", "javascript"];
 /// Everything a `definition` or `hover` call may spend: lock wait, spawn, initialize, resync, request.
 const SHORT_BUDGET: Duration = Duration::from_secs(10);
-/// The same for `references`, which walks the whole project.
+/// The same for `references` and `symbols`, which walk the whole project.
 const REFERENCES_BUDGET: Duration = Duration::from_secs(15);
 /// How often an empty `references` answer is retried while the server reports indexing.
 const INDEX_POLL: Duration = Duration::from_millis(250);
@@ -175,10 +175,9 @@ impl LspRegistry {
     /// Answer one navigation request. Bounded end to end by the op's budget.
     pub async fn navigate(&self, req: &NavRequest<'_>) -> Result<NavResult, NavFailure> {
         let started = Instant::now();
-        let budget = if req.op == NavOp::References {
-            REFERENCES_BUDGET
-        } else {
-            SHORT_BUDGET
+        let budget = match req.op {
+            NavOp::References | NavOp::Symbols => REFERENCES_BUDGET,
+            _ => SHORT_BUDGET,
         };
         let deadline = tokio::time::Instant::now() + budget;
         let outcome = self.navigate_inner(req, deadline, budget).await;
@@ -251,6 +250,12 @@ impl LspRegistry {
         arm_idle_timer(&mut slot, entry.clone(), generation, ttl);
 
         let cold_start = slot.server.is_none();
+        // A cold tsserver loads the whole project before its first answer.
+        let (deadline, budget) = if cold_start && is_ts {
+            (deadline + nav_ts::COLD_LOAD, budget + nav_ts::COLD_LOAD)
+        } else {
+            (deadline, budget)
+        };
         if slot.server.is_none() {
             let now = Instant::now();
             if let Some(reason) = slot.abandoned.clone() {
@@ -286,7 +291,7 @@ impl LspRegistry {
             let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
             let root_uri = path_to_uri(&root);
             let options = if is_ts {
-                nav_ts::initialization_options(&root)
+                Some(nav_ts::initialization_options(&root))
             } else {
                 initialization_options_for(rust_profile)
             };
