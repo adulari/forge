@@ -77,6 +77,14 @@ Bench: 6 Python tasks × 3 reps, `inferhub::glm-5.3-flash`, real basedpyright, b
 LSP characters on the wire fell 84%, their re-sent weight 83%, and mean input tokens per task
 20%, with no change in pass rate.
 
+## Live-server pool
+
+Forge keeps at most `MAX_LIVE_SERVERS = 2` analyzer processes alive, process-wide and shared by post-edit diagnostics and the `lsp` navigation tool, so a session that edits Rust and TypeScript can have both warm. Servers stay keyed by `(language, project root)`, and one that diagnostics started is reused by navigation.
+
+When a `(language, root)` with no live server is needed and both are taken, a server that has been unused for at least `MIN_IDLE_BEFORE_EVICTION` (60 s, clamped to `lsp.idle_timeout_secs` when that is shorter) is shut down and the new one starts; if several qualify, the least recently used goes (by either feature, in any session). A server used more recently than that counts as in use, so sessions sharing a repository cannot restart each other's analyzers in a loop; the caller gets the usual "language-server capacity is full" answer instead. A server in the middle of a request is never evicted. Every diagnostics or navigation request refreshes the server's recency.
+
+The memory guard stays authoritative. When the machine's available memory is below two servers at `lsp.memory_limit_mb` (2048 MiB each by default; a disabled guard is planned for at the default), the pool shrinks to one server and behaves as it did before the pool existed. The check runs whenever a server has to be started, so the pool grows back once memory frees up. `lsp.memory_limit_mb` still bounds each process tree, so the aggregate ceiling is now twice that value.
+
 ## Diagnostics settling
 
 Post-edit diagnostics are taken from the last `publishDiagnostics` for the file once the server has been quiet for 750 ms (bounded by `timeout_ms`), because servers such as rust-analyzer publish an empty set before the real one. The memory guard sums resident memory over real processes only; Linux thread entries are skipped.

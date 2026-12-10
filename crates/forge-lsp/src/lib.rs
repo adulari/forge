@@ -15,6 +15,7 @@
 
 pub mod nav;
 mod nav_rust;
+mod pool;
 pub mod position;
 pub mod registry;
 pub mod rpc;
