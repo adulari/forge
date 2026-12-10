@@ -422,10 +422,23 @@ fn lsp_nav_check(config: &forge_config::LspConfig) -> Check {
     };
     let (status, detail) = lsp_nav_summary(
         python,
-        configured("rust", "rust-analyzer"),
+        configured("rust", "rust-analyzer").filter(|command| rust_analyzer_runs(command)),
         configured("typescript", "typescript-language-server"),
     );
-    check(status, "lsp navigation", detail, None)
+    let hint = detail.contains("no server found for").then_some(
+        "Rust: `rustup component add rust-analyzer` in this project (a pinned toolchain needs its own); TypeScript: `npm i -g typescript-language-server typescript`; Python: `pipx install pyright`",
+    );
+    check(status, "lsp navigation", detail, hint)
+}
+
+/// rustup's proxy is on `PATH` even when the project's pinned toolchain has no rust-analyzer
+/// component, so the binary itself is asked whether it can run here.
+fn rust_analyzer_runs(command: &str) -> bool {
+    std::process::Command::new(command)
+        .arg("--version")
+        .stdin(std::process::Stdio::null())
+        .output()
+        .is_ok_and(|out| out.status.success())
 }
 
 /// One line naming the server each language will use, and which languages have none.
