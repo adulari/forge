@@ -7,7 +7,8 @@ pub(crate) const INDEXING_MSG: &str =
     "rust-analyzer is still indexing this project; try again in a few seconds";
 pub(crate) const MISSING_MSG: &str =
     "rust-analyzer is not on PATH (install it with `rustup component add rust-analyzer`)";
-pub(crate) const UNSUPPORTED_MSG: &str = "only Python and Rust files are supported";
+pub(crate) const UNSUPPORTED_MSG: &str =
+    "only Python, Rust, TypeScript and JavaScript files are supported";
 
 pub(crate) fn untrusted_msg(root: &Path) -> String {
     format!(
@@ -18,6 +19,12 @@ pub(crate) fn untrusted_msg(root: &Path) -> String {
 }
 
 /// Whether a language server for `lang` may be started for the project at `root`.
+/// Consecutive quiet polls (250 ms each, no open progress task) after which an empty answer from
+/// a newly started rust-analyzer is believed. Before the workspace is loaded it answers
+/// "no references" to everything, and its first progress report can arrive after that answer;
+/// between loading phases it is briefly quiet, hence more than one poll.
+pub(crate) const QUIET_POLLS: u32 = 4;
+
 pub(crate) fn gate(lang: &str, root: &Path, trusted: impl Fn(&Path) -> bool) -> Result<(), String> {
     if lang == "rust" && !trusted(root) {
         return Err(untrusted_msg(root));

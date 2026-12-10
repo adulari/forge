@@ -34,6 +34,11 @@ pub struct LspServer {
     pub(crate) capabilities: Value,
     /// Open `$/progress` tokens; a non-empty set means the server is still indexing.
     progress_active: HashSet<String>,
+    /// Whether the server has opened any `$/progress` task since it started.
+    progress_seen: bool,
+    /// rust-analyzer's own "I am done loading" flag (`experimental/serverStatus`); `None` until
+    /// a server reports it.
+    quiescent: Option<bool>,
     /// Bounded tail of the server's stderr. A server that dies during the handshake reports the
     /// real cause here (a missing rustup component, a bad config) while stdout only shows EOF.
     stderr: Arc<Mutex<String>>,
@@ -124,6 +129,8 @@ impl LspServer {
             doc_hashes: HashMap::new(),
             capabilities: Value::Null,
             progress_active: HashSet::new(),
+            progress_seen: false,
+            quiescent: None,
             stderr,
             stderr_reader,
             memory_guard,
@@ -329,7 +336,22 @@ impl LspServer {
 
     /// Whether the server has an open `$/progress` task (still indexing).
     pub(crate) fn is_indexing(&self) -> bool {
-        !self.progress_active.is_empty()
+        !self.progress_active.is_empty() || self.quiescent == Some(false)
+    }
+
+    /// Whether the server has finished at least its first reported task. A newly started
+    /// rust-analyzer answers "nothing" before it has loaded the workspace, and before its first
+    /// progress report, so until this holds an empty answer says nothing about the code.
+    /// Whether the server has said anything about its own state yet.
+    pub(crate) fn reports_state(&self) -> bool {
+        self.progress_seen || self.quiescent.is_some()
+    }
+
+    pub(crate) fn has_settled_once(&self) -> bool {
+        match self.quiescent {
+            Some(quiescent) => quiescent && self.progress_active.is_empty(),
+            None => self.progress_seen && self.progress_active.is_empty(),
+        }
     }
 
     /// Send one request and wait for its response, answering the server's own requests and
@@ -406,6 +428,11 @@ impl LspServer {
     /// Handle a server-initiated message: answer its requests, track progress, drop the rest.
     async fn answer_incoming(&mut self, msg: &Value) -> Result<(), NavError> {
         let method = msg.get("method").and_then(Value::as_str).unwrap_or("");
+        if method == "experimental/serverStatus" {
+            if let Some(quiescent) = msg.pointer("/params/quiescent").and_then(Value::as_bool) {
+                self.quiescent = Some(quiescent);
+            }
+        }
         if method == "$/progress" {
             let token = msg
                 .pointer("/params/token")
@@ -414,6 +441,7 @@ impl LspServer {
             match msg.pointer("/params/value/kind").and_then(Value::as_str) {
                 Some("begin") => {
                     self.progress_active.insert(token);
+                    self.progress_seen = true;
                 }
                 Some("end") => {
                     self.progress_active.remove(&token);
@@ -536,12 +564,15 @@ fn initialize_request(
             "textDocument": {
                 "publishDiagnostics": {},
                 "definition": { "linkSupport": true },
+                "implementation": { "linkSupport": true },
                 "references": {},
                 "hover": { "contentFormat": ["plaintext", "markdown"] }
             },
             "general": { "positionEncodings": ["utf-16"] },
-            "workspace": { "configuration": true },
-            "window": { "workDoneProgress": true }
+            "workspace": { "configuration": true, "symbol": {} },
+            "window": { "workDoneProgress": true },
+            // rust-analyzer then reports when it has finished loading the workspace.
+            "experimental": { "serverStatusNotification": true }
         });
         params["workspaceFolders"] = json!([{ "uri": root_uri, "name": "workspace" }]);
     }

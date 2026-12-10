@@ -1,32 +1,37 @@
-//! Code navigation (definition, hover, references) over the same server pool diagnostics uses.
+//! Code navigation (definition, implementation, hover, references, symbols) over the same server
+//! pool diagnostics uses.
 //!
-//! Serves Python and Rust. ty and pyright analyse source without executing project code, so a
-//! read-only tool may start them. rust-analyzer runs build scripts and proc-macros, so Rust only
-//! starts for a trusted project (`project_trust::is_trusted`); gopls is not served.
+//! Serves Python, Rust, TypeScript and JavaScript. ty and pyright analyse source without
+//! executing project code, so a read-only tool may start them. rust-analyzer runs build scripts
+//! and proc-macros and typescript-language-server loads the project's own `typescript` and
+//! plugins, so those start only for a trusted project (`project_trust::is_trusted`); gopls is not
+//! served.
 
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use serde_json::{json, Value};
+use serde_json::Value;
 use tokio::time::timeout_at;
 use tracing::{debug, warn};
 
+use crate::nav_ops::{
+    parse_payload, payload_is_empty, request_cold_ts, request_op, settle, SymbolHit,
+};
 use crate::nav_rust;
-use crate::position::{locate_symbol, uri_to_path};
+use crate::nav_ts;
+use crate::position::{locate_symbol, uri_to_path, Located};
 use crate::registry::{
-    arm_idle_timer, global_permits, initialization_options_for, lang_from_ext, path_to_uri,
-    repo_root, stderr_clause, uses_rust_analyzer_profile, which, LspRegistry,
+    arm_idle_timer, global_permits, initialization_options_for, path_to_uri, repo_root,
+    stderr_clause, uses_rust_analyzer_profile, which, LspRegistry,
 };
 use crate::server::{LspServer, NavError};
 
 /// Languages `lsp` serves. Other languages answer "unavailable" instead of spawning a server.
-pub const NAV_LANGS: [&str; 2] = ["python", "rust"];
+pub const NAV_LANGS: [&str; 4] = ["python", "rust", "typescript", "javascript"];
 /// Everything a `definition` or `hover` call may spend: lock wait, spawn, initialize, resync, request.
 const SHORT_BUDGET: Duration = Duration::from_secs(10);
-/// The same for `references`, which walks the whole project.
+/// The same for `references` and `symbols`, which walk the whole project.
 const REFERENCES_BUDGET: Duration = Duration::from_secs(15);
-/// How often an empty `references` answer is retried while the server reports indexing.
-const INDEX_POLL: Duration = Duration::from_millis(250);
 const HOVER_CHARS: usize = 1500;
 
 /// Python servers tried in order when none is configured. The first one on `PATH` wins.
@@ -39,16 +44,20 @@ const PYTHON_CANDIDATES: [(&str, &[&str]); 3] = [
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NavOp {
     Definition,
+    Implementation,
     Hover,
     References,
+    Symbols,
 }
 
 impl NavOp {
     pub fn label(self) -> &'static str {
         match self {
             Self::Definition => "definition",
+            Self::Implementation => "implementation",
             Self::Hover => "hover",
             Self::References => "references",
+            Self::Symbols => "symbols",
         }
     }
 }
@@ -81,6 +90,7 @@ pub struct Location {
 pub enum NavPayload {
     Locations(Vec<Location>),
     Hover(Option<String>),
+    Symbols(Vec<SymbolHit>),
 }
 
 #[derive(Debug)]
@@ -112,6 +122,11 @@ pub(crate) fn nav_root(path: &Path, workspace: &Path) -> PathBuf {
 
 impl LspRegistry {
     fn nav_server(&self, lang: &str) -> Result<(String, Vec<String>), String> {
+        let lang = if nav_ts::is_ts_lang(lang) {
+            "typescript"
+        } else {
+            lang
+        };
         if let Some(entry) = self.config.servers.get(lang) {
             return if which(&entry.command).is_some() {
                 Ok((entry.command.clone(), entry.args.clone()))
@@ -127,6 +142,16 @@ impl LspRegistry {
                 Ok(("rust-analyzer".to_string(), vec![]))
             } else {
                 Err(nav_rust::MISSING_MSG.to_string())
+            };
+        }
+        if lang == "typescript" {
+            return if which("typescript-language-server").is_some() {
+                Ok((
+                    "typescript-language-server".to_string(),
+                    vec!["--stdio".to_string()],
+                ))
+            } else {
+                Err(nav_ts::MISSING_MSG.to_string())
             };
         }
         if self.nav && lang == "python" {
@@ -150,10 +175,9 @@ impl LspRegistry {
     /// Answer one navigation request. Bounded end to end by the op's budget.
     pub async fn navigate(&self, req: &NavRequest<'_>) -> Result<NavResult, NavFailure> {
         let started = Instant::now();
-        let budget = if req.op == NavOp::References {
-            REFERENCES_BUDGET
-        } else {
-            SHORT_BUDGET
+        let budget = match req.op {
+            NavOp::References | NavOp::Symbols => REFERENCES_BUDGET,
+            _ => SHORT_BUDGET,
         };
         let deadline = tokio::time::Instant::now() + budget;
         let outcome = self.navigate_inner(req, deadline, budget).await;
@@ -172,22 +196,39 @@ impl LspRegistry {
         deadline: tokio::time::Instant,
         budget: Duration,
     ) -> Result<NavResult, NavFailure> {
-        let lang = lang_from_ext(req.path)
+        let lang = nav_ts::lang_for(req.path)
             .filter(|lang| NAV_LANGS.contains(lang))
             .ok_or_else(|| NavFailure::Unavailable(nav_rust::UNSUPPORTED_MSG.into()))?;
+        let is_ts = nav_ts::is_ts_lang(lang);
+        let language_id = nav_ts::language_id(req.path, lang);
+        // One tsserver serves both languages of a project.
+        let lang = if is_ts { "typescript" } else { lang };
         let text = std::fs::read_to_string(req.path).map_err(|error| {
             NavFailure::Failed(format!("cannot read {}: {error}", req.path.display()))
         })?;
-        let located =
+        let located = if req.op == NavOp::Symbols {
+            Located {
+                line0: 0,
+                col16: 0,
+                moved_to: None,
+            }
+        } else {
             locate_symbol(&text, req.line, req.symbol, req.occurrence).map_err(|error| {
                 NavFailure::BadPosition(format!(
                     "symbol '{}' not on line {} {error}",
                     req.symbol, req.line
                 ))
-            })?;
+            })?
+        };
 
-        let root = nav_root(req.path, req.workspace);
-        nav_rust::gate(lang, &root, forge_config::project_trust::is_trusted)
+        let root = if is_ts {
+            nav_ts::root(req.path, req.workspace)
+        } else {
+            nav_root(req.path, req.workspace)
+        };
+        let trusted = forge_config::project_trust::is_trusted;
+        nav_rust::gate(lang, &root, trusted)
+            .and_then(|()| nav_ts::gate(lang, &root, trusted))
             .map_err(NavFailure::Unavailable)?;
         let (cmd, args) = self.nav_server(lang).map_err(NavFailure::Unavailable)?;
         let server_name = Path::new(&cmd)
@@ -208,6 +249,8 @@ impl LspRegistry {
         let generation = slot.touch();
         arm_idle_timer(&mut slot, entry.clone(), generation, ttl);
 
+        let cold_start = slot.server.is_none();
+        let (deadline, budget) = nav_ts::cold_budget(cold_start && is_ts, deadline, budget);
         if slot.server.is_none() {
             let now = Instant::now();
             if let Some(reason) = slot.abandoned.clone() {
@@ -242,7 +285,11 @@ impl LspRegistry {
             };
             let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
             let root_uri = path_to_uri(&root);
-            let options = initialization_options_for(rust_profile);
+            let options = if is_ts {
+                Some(nav_ts::initialization_options(&root))
+            } else {
+                initialization_options_for(rust_profile)
+            };
             if let Err(error) = server.initialize_nav(&root_uri, remaining, options).await {
                 let cause = server.stderr_summary().await;
                 slot.record_failure(now);
@@ -251,7 +298,8 @@ impl LspRegistry {
                     stderr_clause(&cause)
                 );
                 return Err(NavFailure::Unavailable(format!(
-                    "{lang} language server initialization failed: {error}"
+                    "{lang} language server initialization failed: {error}{}",
+                    stderr_clause(&cause)
                 )));
             }
             slot.server = Some(server);
@@ -262,7 +310,7 @@ impl LspRegistry {
             let server = slot.server.as_mut().expect("server set above");
             let sync = async {
                 server.resync_from_disk().await?;
-                server.sync_if_changed(&uri, lang, &text).await
+                server.sync_if_changed(&uri, language_id, &text).await
             };
             // A server that stopped reading stdin blocks these writes forever; the deadline covers
             // them and a stuck server is dropped (killed) rather than left holding the slot.
@@ -276,7 +324,14 @@ impl LspRegistry {
                 }
             };
             match synced {
-                Ok(()) => request_op(server, req.op, &uri, &located, deadline).await,
+                Ok(()) => {
+                    if cold_start && is_ts {
+                        request_cold_ts(server, req.op, &uri, &located, req.symbol, &text, deadline)
+                            .await
+                    } else {
+                        request_op(server, req.op, &uri, &located, req.symbol, deadline).await
+                    }
+                }
                 Err(error) => Err(NavError::Transport(error.to_string())),
             }
         };
@@ -292,38 +347,28 @@ impl LspRegistry {
                 )));
             }
         };
-        let mut value = value;
-        let empty = |value: &Value| match req.op {
-            NavOp::Hover => parse_hover(value).is_none(),
-            _ => parse_locations(value).is_empty(),
-        };
-        if (req.op == NavOp::References || lang == "rust") && empty(&value) {
+        let mut payload = parse_payload(req.op, &value);
+        if req.op == NavOp::References || lang == "rust" || is_ts {
             let server = slot.server.as_mut().expect("server set above");
-            while server.is_indexing() && tokio::time::Instant::now() < deadline {
-                tokio::time::sleep(INDEX_POLL).await;
-                match request_op(server, req.op, &uri, &located, deadline).await {
-                    Ok(next) => value = next,
-                    Err(_) => break,
-                }
-                if !empty(&value) {
-                    break;
-                }
-            }
-            if empty(&value) && server.is_indexing() && lang == "rust" {
+            let cold_rust = cold_start && lang == "rust";
+            let (last, settled) = settle(
+                server, req.op, &uri, &located, req.symbol, deadline, payload, cold_rust,
+            )
+            .await;
+            payload = last;
+            let empty = payload_is_empty(&payload);
+            if empty && !settled && lang == "rust" {
                 return Err(NavFailure::Unavailable(nav_rust::INDEXING_MSG.into()));
             }
-            if empty(&value) && server.is_indexing() {
+            if empty && !settled && is_ts {
+                return Err(NavFailure::Unavailable(nav_ts::LOADING_MSG.into()));
+            }
+            if !settled && (empty || cold_rust) {
                 note = Some("server still indexing; results may be incomplete".to_string());
             }
         }
-        let payload = match req.op {
-            NavOp::Hover => NavPayload::Hover(parse_hover(&value)),
-            _ => NavPayload::Locations(parse_locations(&value)),
-        };
         // An empty answer proves nothing about the server's health (see ServerEntry::clear_failure).
-        if matches!(&payload, NavPayload::Locations(found) if !found.is_empty())
-            || matches!(&payload, NavPayload::Hover(Some(_)))
-        {
+        if !payload_is_empty(&payload) {
             slot.clear_failure();
         }
         let generation = slot.touch();
@@ -335,28 +380,6 @@ impl LspRegistry {
             moved_to: located.moved_to,
         })
     }
-}
-
-async fn request_op(
-    server: &mut LspServer,
-    op: NavOp,
-    uri: &str,
-    located: &crate::position::Located,
-    deadline: tokio::time::Instant,
-) -> Result<Value, NavError> {
-    let mut params = json!({
-        "textDocument": { "uri": uri },
-        "position": { "line": located.line0, "character": located.col16 }
-    });
-    let method = match op {
-        NavOp::Definition => "textDocument/definition",
-        NavOp::Hover => "textDocument/hover",
-        NavOp::References => {
-            params["context"] = json!({ "includeDeclaration": true });
-            "textDocument/references"
-        }
-    };
-    server.request(method, params, deadline).await
 }
 
 fn position_line(range: &Value, edge: &str) -> Option<u32> {
@@ -439,6 +462,7 @@ pub(crate) fn parse_hover(value: &Value) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
 
     #[test]
     fn parses_location_link_location_and_arrays() {
@@ -584,7 +608,7 @@ mod tests {
             .await
             .unwrap_err();
         assert!(
-            matches!(&err, NavFailure::Unavailable(m) if m.contains("Python and Rust")),
+            matches!(&err, NavFailure::Unavailable(m) if m.contains("only Python, Rust, TypeScript")),
             "{err:?}"
         );
 

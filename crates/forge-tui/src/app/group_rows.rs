@@ -123,7 +123,7 @@ fn text_lines(r: &CallRow<'_>) -> Vec<String> {
             )))
             .collect();
     }
-    tool_cards::headline(&card.name, &card.args)
+    tool_cards::card_headline(card)
         .split(" ⏎ ")
         .map(shorten_in)
         .collect()
