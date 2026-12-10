@@ -5,10 +5,14 @@
 //! holding 100 MB of heap showed a 2.2-2.9 GB "memory peak" on every start. The cache is
 //! reclaimable but it evicts other programs' pages first, so a scan that is read once should not
 //! leave it behind. [`ScanGuard`] drops the scanned files' clean pages while the scan runs.
+//!
+//! Linux and Android only. `posix_fadvise` does not exist on macOS, which has no call that drops
+//! pages another descriptor read, and the cgroup charge this avoids is a Linux service concern.
+//! Everywhere else the guard does nothing.
 
 use std::path::{Path, PathBuf};
 
-#[cfg(unix)]
+#[cfg(any(target_os = "linux", target_os = "android"))]
 mod imp {
     use super::*;
     use std::sync::mpsc::{channel, RecvTimeoutError, Sender};
@@ -61,13 +65,11 @@ mod imp {
     }
 }
 
-#[cfg(not(unix))]
+#[cfg(not(any(target_os = "linux", target_os = "android")))]
 mod imp {
     use super::*;
 
     pub struct ScanGuard;
-
-    pub fn drop_cached(_path: &Path) {}
 
     pub fn start(_paths: Vec<PathBuf>) -> ScanGuard {
         ScanGuard
@@ -84,11 +86,11 @@ pub fn trim_while_scanning(db: &Path) -> ScanGuard {
     imp::start(vec![db.to_path_buf(), PathBuf::from(wal)])
 }
 
-#[cfg(all(test, unix))]
+#[cfg(test)]
 mod tests {
     use super::*;
-    use std::io::Write;
 
+    #[cfg(target_os = "linux")]
     fn resident_pages(path: &Path) -> usize {
         use std::os::fd::AsRawFd;
         let file = std::fs::File::open(path).unwrap();
@@ -112,6 +114,7 @@ mod tests {
         }
     }
 
+    #[cfg(target_os = "linux")]
     fn on_tmpfs(path: &Path) -> bool {
         use std::os::unix::ffi::OsStrExt;
         let c = std::ffi::CString::new(path.as_os_str().as_bytes()).unwrap();
@@ -122,8 +125,10 @@ mod tests {
         }
     }
 
+    #[cfg(target_os = "linux")]
     #[test]
     fn scanned_file_does_not_stay_in_the_page_cache() {
+        use std::io::Write;
         let dir = tempfile::tempdir_in(env!("CARGO_MANIFEST_DIR")).unwrap();
         let db = dir.path().join("scan.db");
         let mut file = std::fs::File::create(&db).unwrap();
