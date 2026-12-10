@@ -431,7 +431,7 @@ impl LspRegistry {
             .or_insert_with(|| Arc::new(Mutex::new(ServerEntry::default())))
             .clone();
         drop(servers);
-        crate::pool::prepare(&slot, self.config.memory_limit_mb);
+        crate::pool::prepare(&slot, self.config.memory_limit_mb, idle_ttl);
         Some(slot)
     }
 
@@ -1250,8 +1250,8 @@ mod tests {
         );
     }
 
-    /// The live-process cap is process-wide, not one allowance per session registry: a new root in
-    /// another registry evicts the idle least-recently-used server instead of adding a process.
+    /// The live-process cap is process-wide, not one allowance per session registry: roots in
+    /// other registries whose servers were used a moment ago are refused, not added or evicted.
     #[cfg(unix)]
     #[serial_test::serial]
     #[tokio::test]
@@ -1280,23 +1280,19 @@ mod tests {
             let _ = reg.diagnostics_for(&file, Duration::from_millis(200)).await;
             registries.push(reg);
         }
-        let total = MAX_SERVER_SLOTS + 1;
-        wait_for_starts(&attempts, total).await;
+        wait_for_starts(&attempts, MAX_LIVE_SERVERS).await;
         let pids = started_pids(&attempts);
         assert_eq!(
             pids.len(),
-            total,
-            "every new root starts by evicting an idle one"
+            MAX_LIVE_SERVERS,
+            "recently used servers are kept, so later roots start nothing"
         );
-        for pid in &pids[..total - MAX_LIVE_SERVERS] {
-            wait_for_process_exit(*pid).await;
-        }
-        let alive = pids.iter().filter(|pid| process_is_alive(**pid)).count();
-        assert_eq!(alive, MAX_LIVE_SERVERS, "the pool must not exceed its size");
+        assert!(pids.iter().all(|pid| process_is_alive(*pid)));
     }
 
     /// A daemon may work across many project roots, but must retain only a fixed number of
-    /// heavyweight analyzer processes. Evicted roots are lazy: touching one again can restart it.
+    /// heavyweight analyzer processes. Recently used servers are not evicted by the pool; the slot
+    /// limit still drops the oldest slot. Evicted roots are lazy: touching one again can restart it.
     #[cfg(unix)]
     #[serial_test::serial]
     #[tokio::test]
@@ -1327,7 +1323,11 @@ mod tests {
 
         assert_eq!(reg.server_slot_count().await, MAX_SERVER_SLOTS);
         let pids = started_pids(&attempts);
-        assert_eq!(pids.len(), MAX_SERVER_SLOTS + 1);
+        assert_eq!(
+            pids.len(),
+            MAX_LIVE_SERVERS + 1,
+            "the last root starts only because the slot limit dropped the oldest slot"
+        );
         wait_for_process_exit(pids[0]).await;
         assert!(
             !process_is_alive(pids[0]),
@@ -1389,6 +1389,17 @@ mod tests {
             *pids.last().unwrap()
         }
 
+        async fn request(&self, lang: &str) -> Vec<Diagnostic> {
+            self.reg
+                .diagnostics_for(&self.file(lang), Duration::from_millis(200))
+                .await
+        }
+
+        async fn age(&self, lang: &str, by: Duration) {
+            let slot = self.slot(lang).await;
+            slot.lock().await.last_used = Instant::now().checked_sub(by).unwrap();
+        }
+
         async fn slot(&self, lang: &str) -> ServerSlot {
             let root = self.file(lang).parent().unwrap().canonicalize().unwrap();
             self.reg
@@ -1401,12 +1412,19 @@ mod tests {
         }
     }
 
+    const PAST_MIN_IDLE: Duration = Duration::from_secs(61);
+
+    #[cfg(unix)]
+    fn reset_pool() {
+        AVAILABLE_MEMORY_OVERRIDE.store(u64::MAX, std::sync::atomic::Ordering::SeqCst);
+        release_reserve();
+    }
+
     #[cfg(unix)]
     #[serial_test::serial]
     #[tokio::test]
     async fn two_languages_are_live_at_once() {
-        AVAILABLE_MEMORY_OVERRIDE.store(u64::MAX, std::sync::atomic::Ordering::SeqCst);
-        release_reserve();
+        reset_pool();
         let fx = PoolFixture::new();
         let rust = fx.use_server("rust").await;
         let python = fx.use_server("python").await;
@@ -1418,12 +1436,38 @@ mod tests {
     #[cfg(unix)]
     #[serial_test::serial]
     #[tokio::test]
-    async fn a_third_language_evicts_the_least_recently_used_idle_server() {
-        AVAILABLE_MEMORY_OVERRIDE.store(u64::MAX, std::sync::atomic::Ordering::SeqCst);
-        release_reserve();
+    async fn a_recently_used_server_is_not_evicted() {
+        reset_pool();
         let fx = PoolFixture::new();
         let rust = fx.use_server("rust").await;
         let python = fx.use_server("python").await;
+
+        let diags = fx.request("go").await;
+        assert_eq!(diags[0].code.as_deref(), Some("forge-lsp-unavailable"));
+        assert!(diags[0].message.contains("capacity is full"), "{diags:?}");
+        assert_eq!(started_pids(&fx.attempts).len(), 2, "no extra start");
+        assert!(process_is_alive(rust) && process_is_alive(python));
+
+        fx.age("rust", PAST_MIN_IDLE).await;
+        let go = fx.use_server("go").await;
+        wait_for_process_exit(rust).await;
+        assert!(
+            !process_is_alive(rust),
+            "past the minimum idle age it is evicted"
+        );
+        assert!(process_is_alive(python) && process_is_alive(go));
+    }
+
+    #[cfg(unix)]
+    #[serial_test::serial]
+    #[tokio::test]
+    async fn among_servers_past_the_idle_age_the_least_recently_used_is_evicted() {
+        reset_pool();
+        let fx = PoolFixture::new();
+        let rust = fx.use_server("rust").await;
+        let python = fx.use_server("python").await;
+        fx.age("rust", Duration::from_secs(100)).await;
+        fx.age("python", Duration::from_secs(80)).await;
         let go = fx.use_server("go").await;
         wait_for_process_exit(rust).await;
         assert!(
@@ -1438,20 +1482,18 @@ mod tests {
     #[serial_test::serial]
     #[tokio::test]
     async fn using_a_server_refreshes_its_recency() {
-        AVAILABLE_MEMORY_OVERRIDE.store(u64::MAX, std::sync::atomic::Ordering::SeqCst);
-        release_reserve();
+        reset_pool();
         let fx = PoolFixture::new();
         let rust = fx.use_server("rust").await;
         let python = fx.use_server("python").await;
-        let _ = fx
-            .reg
-            .diagnostics_for(&fx.file("rust"), Duration::from_millis(200))
-            .await;
+        fx.age("rust", PAST_MIN_IDLE).await;
+        fx.age("python", PAST_MIN_IDLE).await;
+        let _ = fx.request("rust").await;
         let go = fx.use_server("go").await;
         wait_for_process_exit(python).await;
         assert!(
             !process_is_alive(python),
-            "the untouched server is the LRU one"
+            "the untouched server is the one past the idle age"
         );
         assert!(process_is_alive(rust) && process_is_alive(go));
     }
@@ -1460,11 +1502,12 @@ mod tests {
     #[serial_test::serial]
     #[tokio::test]
     async fn a_busy_server_is_never_evicted() {
-        AVAILABLE_MEMORY_OVERRIDE.store(u64::MAX, std::sync::atomic::Ordering::SeqCst);
-        release_reserve();
+        reset_pool();
         let fx = PoolFixture::new();
         let rust = fx.use_server("rust").await;
         let python = fx.use_server("python").await;
+        fx.age("rust", Duration::from_secs(100)).await;
+        fx.age("python", PAST_MIN_IDLE).await;
 
         let busy_rust = fx.slot("rust").await.lock_owned().await;
         let go = fx.use_server("go").await;
@@ -1474,13 +1517,11 @@ mod tests {
         assert!(process_is_alive(go));
         drop(busy_rust);
 
+        fx.age("go", PAST_MIN_IDLE).await;
         let busy_rust = fx.slot("rust").await.lock_owned().await;
         let busy_go = fx.slot("go").await.lock_owned().await;
         let starts = started_pids(&fx.attempts).len();
-        let diags = fx
-            .reg
-            .diagnostics_for(&fx.file("python"), Duration::from_millis(200))
-            .await;
+        let diags = fx.request("python").await;
         assert_eq!(diags[0].code.as_deref(), Some("forge-lsp-unavailable"));
         assert_eq!(
             started_pids(&fx.attempts).len(),
@@ -1499,6 +1540,11 @@ mod tests {
         AVAILABLE_MEMORY_OVERRIDE.store(1024 * 1024, std::sync::atomic::Ordering::SeqCst);
         let fx = PoolFixture::new();
         let rust = fx.use_server("rust").await;
+        let diags = fx.request("python").await;
+        assert!(diags[0].message.contains("capacity is full"), "{diags:?}");
+        assert!(process_is_alive(rust), "a recently used server is kept");
+
+        fx.age("rust", PAST_MIN_IDLE).await;
         let python = fx.use_server("python").await;
         wait_for_process_exit(rust).await;
         assert!(

@@ -60,8 +60,8 @@ nothing is inlined.
 - Total output is capped at 6 KB. Paths are workspace-relative.
 - Files changed on disk by shell commands or scripts are re-sent to the server before each call.
 - Up to two analyzer processes (`MAX_LIVE_SERVERS = 2`) run at once, shared with post-edit
-  diagnostics; when a third `(language, root)` is needed the least recently used idle one is shut
-  down. See "Live-server pool" in `lsp-diagnostics.md`.
+  diagnostics; a third `(language, root)` takes the place of a server unused for a minute (the
+  least recently used one), otherwise it waits. See "Live-server pool" in `lsp-diagnostics.md`.
 - Path rules: the built-in secrets deny covers `lsp`. A rule you wrote for `read_file` does not
   apply to the `lsp` tool's `path` argument unless its tool is `lsp` or `*`; inlined source is
   checked against your `read_file` rules regardless.

@@ -10,6 +10,11 @@ use crate::registry::ServerSlot;
 /// memory is tight the pool shrinks to one (see [`memory_is_tight`]).
 pub(crate) const MAX_LIVE_SERVERS: usize = 2;
 
+/// A server used more recently than this counts as in use and is never evicted, so sessions that
+/// share a repo cannot kill each other's multi-GB analyzers in a restart loop. Clamped to the
+/// registry's idle timeout when that is shorter.
+pub(crate) const MIN_IDLE_BEFORE_EVICTION: std::time::Duration = std::time::Duration::from_secs(60);
+
 struct Pool {
     permits: Arc<Semaphore>,
     slots: StdMutex<Vec<Weak<tokio::sync::Mutex<crate::registry::ServerEntry>>>>,
@@ -61,10 +66,11 @@ pub(crate) fn memory_is_tight(memory_limit_mb: u64) -> bool {
     available_memory_bytes() < needed
 }
 
-/// Make room for `wanted` before its caller tries to start a server. Only ever called with the
-/// registry lock held briefly and without awaiting: busy slots are skipped with `try_lock`, so a
-/// server that is mid-request is never evicted.
-pub(crate) fn prepare(wanted: &ServerSlot, memory_limit_mb: u64) {
+/// Make room for `wanted` before its caller tries to start a server. Never awaits: busy slots are
+/// skipped with `try_lock`, so a server that is mid-request is never evicted, and servers used
+/// within the minimum idle age are kept.
+pub(crate) fn prepare(wanted: &ServerSlot, memory_limit_mb: u64, idle_ttl: std::time::Duration) {
+    let min_idle = MIN_IDLE_BEFORE_EVICTION.min(idle_ttl);
     let pool = pool();
     {
         let mut slots = pool.slots.lock().unwrap_or_else(|e| e.into_inner());
@@ -100,7 +106,7 @@ pub(crate) fn prepare(wanted: &ServerSlot, memory_limit_mb: u64) {
     while pool.reserve.lock().unwrap_or_else(|e| e.into_inner()).len() < target_reserve {
         let permit = match pool.permits.clone().try_acquire_owned() {
             Ok(permit) => permit,
-            Err(_) if evict_least_recently_used(wanted) => continue,
+            Err(_) if evict_least_recently_used(wanted, min_idle) => continue,
             Err(_) => return,
         };
         pool.reserve
@@ -110,11 +116,12 @@ pub(crate) fn prepare(wanted: &ServerSlot, memory_limit_mb: u64) {
     }
 
     if pool.permits.available_permits() == 0 {
-        evict_least_recently_used(wanted);
+        evict_least_recently_used(wanted, min_idle);
     }
 }
 
-fn evict_least_recently_used(except: &ServerSlot) -> bool {
+fn evict_least_recently_used(except: &ServerSlot, min_idle: std::time::Duration) -> bool {
+    let now = std::time::Instant::now();
     let mut candidates: Vec<(std::time::Instant, ServerSlot)> = Vec::new();
     for slot in pool()
         .slots
@@ -127,7 +134,7 @@ fn evict_least_recently_used(except: &ServerSlot) -> bool {
             continue;
         }
         if let Ok(entry) = slot.try_lock() {
-            if entry.server.is_some() {
+            if entry.server.is_some() && now.duration_since(entry.last_used) >= min_idle {
                 candidates.push((entry.last_used, slot.clone()));
             }
         }
@@ -135,7 +142,7 @@ fn evict_least_recently_used(except: &ServerSlot) -> bool {
     candidates.sort_by_key(|(last_used, _)| *last_used);
     for (_, slot) in candidates {
         if let Ok(mut entry) = slot.try_lock() {
-            if entry.server.is_some() {
+            if entry.server.is_some() && now.duration_since(entry.last_used) >= min_idle {
                 debug!("lsp: evicting the least-recently-used idle server to make room");
                 entry.shut_down();
                 return true;
