@@ -48,11 +48,14 @@ nothing is inlined.
   empty answer is retried within the budget and then returns `[lsp:unavailable] rust-analyzer is
   still indexing this project; try again`. A missing binary says so and names
   `rustup component add rust-analyzer`. A newly started rust-analyzer answers "nothing" before it has
-  loaded the workspace and before its first progress report, so an empty first answer is retried
-  until the server has reported progress and then been quiet for a second (`nav_rust::QUIET_POLLS`).
-  A non-empty first answer is returned as it is and can still be incomplete while the standard
-  library loads (a call through an iterator closure was missing in one check); waiting for
-  rust-analyzer's `experimental/serverStatus` quiescent flag is the proper fix and is not done.
+  loaded the workspace, and leaves out uses it cannot type yet while the standard library loads
+  (a call through an iterator closure was missing from `references`). Its first answer is therefore
+  provisional: Forge declares `experimental.serverStatusNotification`, and asks again every 250 ms
+  until the server reports `quiescent` (or, for a server without that report, until its progress
+  tasks have ended) and has stayed quiet for a second (`nav_rust::QUIET_POLLS`). That costs a few
+  seconds once per server start (about 6 s on a small crate). If the budget runs out first, an
+  empty answer becomes the "still indexing" message and a non-empty one carries a note that it may
+  be incomplete. A server that reports nothing about its state within 2 s is taken at its word.
 - TypeScript and JavaScript (`.ts .tsx .mts .cts .js .jsx .mjs .cjs`): `typescript-language-server
   --stdio` from `PATH` (or `[lsp.servers.typescript]`, which also covers JavaScript), started
   lazily and keyed by `(typescript, project root)`; one server serves both languages of a project.

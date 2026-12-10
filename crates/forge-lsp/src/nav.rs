@@ -14,7 +14,9 @@ use serde_json::Value;
 use tokio::time::timeout_at;
 use tracing::{debug, warn};
 
-use crate::nav_ops::{parse_payload, payload_is_empty, request_cold_ts, request_op, SymbolHit};
+use crate::nav_ops::{
+    parse_payload, payload_is_empty, request_cold_ts, request_op, settle, SymbolHit,
+};
 use crate::nav_rust;
 use crate::nav_ts;
 use crate::position::{locate_symbol, uri_to_path, Located};
@@ -30,8 +32,6 @@ pub const NAV_LANGS: [&str; 4] = ["python", "rust", "typescript", "javascript"];
 const SHORT_BUDGET: Duration = Duration::from_secs(10);
 /// The same for `references` and `symbols`, which walk the whole project.
 const REFERENCES_BUDGET: Duration = Duration::from_secs(15);
-/// How often an empty `references` answer is retried while the server reports indexing.
-const INDEX_POLL: Duration = Duration::from_millis(250);
 const HOVER_CHARS: usize = 1500;
 
 /// Python servers tried in order when none is configured. The first one on `PATH` wins.
@@ -348,37 +348,22 @@ impl LspRegistry {
             }
         };
         let mut payload = parse_payload(req.op, &value);
-        let watches_progress = req.op == NavOp::References || lang == "rust" || is_ts;
-        if watches_progress && payload_is_empty(&payload) {
+        if req.op == NavOp::References || lang == "rust" || is_ts {
             let server = slot.server.as_mut().expect("server set above");
-            // An empty first answer from a newly started rust-analyzer is retried until the
-            // server has been quiet for a moment (see `nav_rust::QUIET_POLLS`).
-            let mut quiet = nav_rust::quiet_polls_at_start(cold_start, lang);
-            while (server.is_indexing() || quiet < nav_rust::QUIET_POLLS)
-                && tokio::time::Instant::now() < deadline
-            {
-                tokio::time::sleep(INDEX_POLL).await;
-                match request_op(server, req.op, &uri, &located, req.symbol, deadline).await {
-                    Ok(next) => payload = parse_payload(req.op, &next),
-                    Err(_) => break,
-                }
-                if !payload_is_empty(&payload) {
-                    break;
-                }
-                quiet = if server.has_settled_once() {
-                    quiet + 1
-                } else {
-                    0
-                };
-            }
-            let unsettled = server.is_indexing() || quiet < nav_rust::QUIET_POLLS;
-            if payload_is_empty(&payload) && unsettled && lang == "rust" {
+            let cold_rust = cold_start && lang == "rust";
+            let (last, settled) = settle(
+                server, req.op, &uri, &located, req.symbol, deadline, payload, cold_rust,
+            )
+            .await;
+            payload = last;
+            let empty = payload_is_empty(&payload);
+            if empty && !settled && lang == "rust" {
                 return Err(NavFailure::Unavailable(nav_rust::INDEXING_MSG.into()));
             }
-            if payload_is_empty(&payload) && server.is_indexing() && is_ts {
+            if empty && !settled && is_ts {
                 return Err(NavFailure::Unavailable(nav_ts::LOADING_MSG.into()));
             }
-            if payload_is_empty(&payload) && server.is_indexing() {
+            if !settled && (empty || cold_rust) {
                 note = Some("server still indexing; results may be incomplete".to_string());
             }
         }

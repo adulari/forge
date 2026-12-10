@@ -25,15 +25,6 @@ pub(crate) fn untrusted_msg(root: &Path) -> String {
 /// between loading phases it is briefly quiet, hence more than one poll.
 pub(crate) const QUIET_POLLS: u32 = 4;
 
-/// Where the quiet count starts: only a newly started rust-analyzer has to earn it.
-pub(crate) fn quiet_polls_at_start(cold_start: bool, lang: &str) -> u32 {
-    if cold_start && lang == "rust" {
-        0
-    } else {
-        QUIET_POLLS
-    }
-}
-
 pub(crate) fn gate(lang: &str, root: &Path, trusted: impl Fn(&Path) -> bool) -> Result<(), String> {
     if lang == "rust" && !trusted(root) {
         return Err(untrusted_msg(root));

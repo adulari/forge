@@ -8,6 +8,10 @@ use crate::server::{LspServer, NavError};
 
 /// Rows `workspace/symbol` answers are cut to before they reach the tool.
 pub const MAX_SYMBOLS: usize = 200;
+/// How often an unsettled answer is asked again while the server is still loading.
+const INDEX_POLL: std::time::Duration = std::time::Duration::from_millis(250);
+/// Polls after which a server that has reported neither progress nor a status is taken at its word.
+const SILENT_POLLS: u32 = 8;
 const COLD_RETRIES: usize = 6;
 const COLD_RETRY_WAIT: std::time::Duration = std::time::Duration::from_millis(300);
 
@@ -79,6 +83,55 @@ pub(crate) async fn request_cold_ts(
         value = request_op(server, op, uri, located, query, deadline).await?;
     }
     Ok(value)
+}
+
+/// Re-ask while the server is still loading. Returns the last answer and whether the server had
+/// settled when it was given.
+///
+/// A warm server's non-empty answer is final. A newly started rust-analyzer's first answer is
+/// not: before it has loaded the workspace it says "nothing", and while the standard library is
+/// still loading it leaves out uses it cannot type yet. So that one is asked again until the
+/// server has been quiet for [`crate::nav_rust::QUIET_POLLS`] polls.
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn settle(
+    server: &mut LspServer,
+    op: NavOp,
+    uri: &str,
+    located: &Located,
+    query: &str,
+    deadline: tokio::time::Instant,
+    mut payload: NavPayload,
+    cold_rust: bool,
+) -> (NavPayload, bool) {
+    let quiet_polls = crate::nav_rust::QUIET_POLLS;
+    let mut quiet = if cold_rust { 0 } else { quiet_polls };
+    let mut silent = 0;
+    loop {
+        // A server that never reports its state cannot be waited on.
+        if silent == SILENT_POLLS {
+            quiet = quiet_polls;
+        }
+        let loading = server.is_indexing() || quiet < quiet_polls;
+        let provisional = cold_rust || payload_is_empty(&payload);
+        if !loading || !provisional || tokio::time::Instant::now() >= deadline {
+            return (payload, !loading);
+        }
+        tokio::time::sleep(INDEX_POLL).await;
+        match request_op(server, op, uri, located, query, deadline).await {
+            Ok(next) => payload = parse_payload(op, &next),
+            Err(_) => return (payload, false),
+        }
+        quiet = if server.has_settled_once() {
+            quiet + 1
+        } else {
+            0
+        };
+        silent = if server.reports_state() {
+            0
+        } else {
+            silent + 1
+        };
+    }
 }
 
 pub(crate) fn parse_payload(op: NavOp, value: &Value) -> NavPayload {
