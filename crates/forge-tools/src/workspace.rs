@@ -118,6 +118,18 @@ impl Tool for WorkspaceTool {
             .await
     }
 
+    async fn write_targets(&self, args: &Value) -> Vec<std::path::PathBuf> {
+        let Ok((args, workspace, extra_roots)) = self.bound_args(args) else {
+            return Vec::new();
+        };
+        SESSION_EXTRA_ROOTS
+            .scope(
+                extra_roots,
+                SESSION_WORKSPACE.scope(workspace, self.inner.write_targets(&args)),
+            )
+            .await
+    }
+
     async fn run(&self, args: &Value) -> Result<String, ToolError> {
         let (args, workspace, extra_roots) = self.bound_args(args)?;
         SESSION_EDIT_MODE

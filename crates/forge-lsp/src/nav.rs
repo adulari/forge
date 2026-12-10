@@ -11,20 +11,17 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use serde_json::Value;
-use tokio::time::timeout_at;
-use tracing::{debug, warn};
+use tracing::debug;
 
 use crate::nav_ops::{
     parse_payload, payload_is_empty, request_cold_ts, request_op, settle, SymbolHit,
 };
 use crate::nav_rust;
+use crate::nav_start::Opened;
 use crate::nav_ts;
 use crate::position::{locate_symbol, uri_to_path, Located};
-use crate::registry::{
-    arm_idle_timer, global_permits, initialization_options_for, path_to_uri, repo_root,
-    stderr_clause, uses_rust_analyzer_profile, which, LspRegistry,
-};
-use crate::server::{LspServer, NavError};
+use crate::registry::{arm_idle_timer, repo_root, which, LspRegistry};
+use crate::server::NavError;
 
 /// Languages `lsp` serves. Other languages answer "unavailable" instead of spawning a server.
 pub const NAV_LANGS: [&str; 4] = ["python", "rust", "typescript", "javascript"];
@@ -121,7 +118,7 @@ pub(crate) fn nav_root(path: &Path, workspace: &Path) -> PathBuf {
 }
 
 impl LspRegistry {
-    fn nav_server(&self, lang: &str) -> Result<(String, Vec<String>), String> {
+    pub(crate) fn nav_server(&self, lang: &str) -> Result<(String, Vec<String>), String> {
         let lang = if nav_ts::is_ts_lang(lang) {
             "typescript"
         } else {
@@ -196,145 +193,56 @@ impl LspRegistry {
         deadline: tokio::time::Instant,
         budget: Duration,
     ) -> Result<NavResult, NavFailure> {
-        let lang = nav_ts::lang_for(req.path)
-            .filter(|lang| NAV_LANGS.contains(lang))
-            .ok_or_else(|| NavFailure::Unavailable(nav_rust::UNSUPPORTED_MSG.into()))?;
-        let is_ts = nav_ts::is_ts_lang(lang);
-        let language_id = nav_ts::language_id(req.path, lang);
-        // One tsserver serves both languages of a project.
-        let lang = if is_ts { "typescript" } else { lang };
-        let text = std::fs::read_to_string(req.path).map_err(|error| {
-            NavFailure::Failed(format!("cannot read {}: {error}", req.path.display()))
-        })?;
-        let located = if req.op == NavOp::Symbols {
-            Located {
-                line0: 0,
-                col16: 0,
-                moved_to: None,
-            }
-        } else {
-            locate_symbol(&text, req.line, req.symbol, req.occurrence).map_err(|error| {
-                NavFailure::BadPosition(format!(
-                    "symbol '{}' not on line {} {error}",
-                    req.symbol, req.line
-                ))
-            })?
-        };
-
-        let root = if is_ts {
-            nav_ts::root(req.path, req.workspace)
-        } else {
-            nav_root(req.path, req.workspace)
-        };
-        let trusted = forge_config::project_trust::is_trusted;
-        nav_rust::gate(lang, &root, trusted)
-            .and_then(|()| nav_ts::gate(lang, &root, trusted))
-            .map_err(NavFailure::Unavailable)?;
-        let (cmd, args) = self.nav_server(lang).map_err(NavFailure::Unavailable)?;
-        let server_name = Path::new(&cmd)
-            .file_stem()
-            .map_or_else(|| cmd.clone(), |stem| stem.to_string_lossy().into_owned());
-        let ttl = self.idle_ttl();
-        let rust_profile = uses_rust_analyzer_profile(lang, &cmd);
-        let Some(entry) = self.slot_for((lang.to_string(), root.clone()), ttl).await else {
-            return Err(NavFailure::Unavailable(
-                "all language-server slots are busy".into(),
-            ));
-        };
-        let mut slot = timeout_at(deadline, entry.clone().lock_owned())
-            .await
-            .map_err(|_| {
-                NavFailure::Unavailable("language server is busy with another request".into())
-            })?;
-        let generation = slot.touch();
-        arm_idle_timer(&mut slot, entry.clone(), generation, ttl);
-
-        let cold_start = slot.server.is_none();
-        let (deadline, budget) = nav_ts::cold_budget(cold_start && is_ts, deadline, budget);
-        if slot.server.is_none() {
-            let now = Instant::now();
-            if let Some(reason) = slot.abandoned.clone() {
-                return Err(NavFailure::Unavailable(reason));
-            }
-            if slot.cooling_down(now) {
-                return Err(NavFailure::Unavailable(format!(
-                    "{lang} language server is recovering from a previous failure"
-                )));
-            }
-            let Ok(permit) = global_permits().clone().try_acquire_owned() else {
-                return Err(NavFailure::Unavailable(
-                    "the language-server capacity is full".into(),
-                ));
-            };
-            slot.permit = Some(permit);
-            let mut server = match LspServer::spawn_with_memory_limit(
-                &cmd,
-                &args,
-                self.memory_limit_bytes(),
-                rust_profile,
-            )
-            .await
-            {
-                Ok(server) => server,
-                Err(error) => {
-                    slot.record_failure(now);
-                    return Err(NavFailure::Unavailable(format!(
-                        "could not start `{cmd}`: {error}"
-                    )));
+        let op = req.op;
+        let mut opened = self
+            .open_document(req.path, req.workspace, deadline, budget, |text| {
+                if op == NavOp::Symbols {
+                    return Ok(Located {
+                        line0: 0,
+                        col16: 0,
+                        moved_to: None,
+                    });
                 }
-            };
-            let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
-            let root_uri = path_to_uri(&root);
-            let options = if is_ts {
-                Some(nav_ts::initialization_options(&root))
-            } else {
-                initialization_options_for(rust_profile)
-            };
-            if let Err(error) = server.initialize_nav(&root_uri, remaining, options).await {
-                let cause = server.stderr_summary().await;
-                slot.record_failure(now);
-                warn!(
-                    "lsp: nav initialize failed for {cmd}: {error}{}",
-                    stderr_clause(&cause)
-                );
-                return Err(NavFailure::Unavailable(format!(
-                    "{lang} language server initialization failed: {error}{}",
-                    stderr_clause(&cause)
-                )));
-            }
-            slot.server = Some(server);
-        }
-
-        let uri = path_to_uri(req.path);
+                locate_symbol(text, req.line, req.symbol, req.occurrence).map_err(|error| {
+                    NavFailure::BadPosition(format!(
+                        "symbol '{}' not on line {} {error}",
+                        req.symbol, req.line
+                    ))
+                })
+            })
+            .await?;
+        let Opened {
+            lang,
+            is_ts,
+            cold_start,
+            deadline,
+            budget,
+            ..
+        } = opened;
+        let located = opened.located;
+        let uri = opened.uri.clone();
         let result = {
-            let server = slot.server.as_mut().expect("server set above");
-            let sync = async {
-                server.resync_from_disk().await?;
-                server.sync_if_changed(&uri, language_id, &text).await
-            };
-            // A server that stopped reading stdin blocks these writes forever; the deadline covers
-            // them and a stuck server is dropped (killed) rather than left holding the slot.
-            let synced = match timeout_at(deadline, sync).await {
-                Ok(done) => done,
-                Err(_) => {
-                    slot.record_failure(Instant::now());
-                    return Err(NavFailure::Unavailable(
-                        "language server stopped accepting documents (killed)".into(),
-                    ));
-                }
-            };
-            match synced {
-                Ok(()) => {
-                    if cold_start && is_ts {
-                        request_cold_ts(server, req.op, &uri, &located, req.symbol, &text, deadline)
-                            .await
-                    } else {
-                        request_op(server, req.op, &uri, &located, req.symbol, deadline).await
-                    }
-                }
-                Err(error) => Err(NavError::Transport(error.to_string())),
+            let server = opened
+                .slot
+                .server
+                .as_mut()
+                .expect("server set by open_document");
+            if cold_start && is_ts {
+                request_cold_ts(
+                    server,
+                    req.op,
+                    &uri,
+                    &located,
+                    req.symbol,
+                    &opened.text,
+                    deadline,
+                )
+                .await
+            } else {
+                request_op(server, req.op, &uri, &located, req.symbol, deadline).await
             }
         };
+        let slot = &mut opened.slot;
         let mut note = None;
         let value = match result {
             Ok(value) => value,
@@ -349,7 +257,7 @@ impl LspRegistry {
         };
         let mut payload = parse_payload(req.op, &value);
         if req.op == NavOp::References || lang == "rust" || is_ts {
-            let server = slot.server.as_mut().expect("server set above");
+            let server = slot.server.as_mut().expect("server set by open_document");
             let cold_rust = cold_start && lang == "rust";
             let (last, settled) = settle(
                 server, req.op, &uri, &located, req.symbol, deadline, payload, cold_rust,
@@ -372,9 +280,9 @@ impl LspRegistry {
             slot.clear_failure();
         }
         let generation = slot.touch();
-        arm_idle_timer(&mut slot, entry.clone(), generation, ttl);
+        arm_idle_timer(slot, opened.entry.clone(), generation, opened.ttl);
         Ok(NavResult {
-            server: server_name,
+            server: opened.server_name,
             payload,
             note,
             moved_to: located.moved_to,

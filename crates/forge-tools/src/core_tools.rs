@@ -261,7 +261,7 @@ pub(super) async fn check_readable_size(path: &str) -> Result<(), ToolError> {
 
 /// Map a file extension to a syntax-highlighting language token (best-effort; unknown
 /// extensions pass through and fall back to plain highlighting downstream).
-fn lang_from_path(path: &str) -> Option<String> {
+pub(crate) fn lang_from_path(path: &str) -> Option<String> {
     let ext = std::path::Path::new(path).extension()?.to_str()?;
     let tok = match ext {
         "rs" => "rust",

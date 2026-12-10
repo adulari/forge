@@ -43,6 +43,7 @@ mod lattice_tool;
 pub mod lsp_tool;
 mod open_pr;
 mod proxy;
+pub mod rename_tool;
 mod sandbox;
 pub mod schema_check;
 mod search_paging;
@@ -151,6 +152,13 @@ pub trait Tool: Send + Sync {
     /// can't be produced (the real error then surfaces from `run`). Default: no preview.
     async fn preview(&self, _args: &Value) -> Option<FileDiff> {
         None
+    }
+
+    /// Files a write call will change when they are not named by a `path` argument, so the
+    /// dispatcher can checkpoint, track and lint every one of them. Called only after the call is
+    /// permitted. Default: none.
+    async fn write_targets(&self, _args: &Value) -> Vec<std::path::PathBuf> {
+        Vec::new()
     }
 }
 

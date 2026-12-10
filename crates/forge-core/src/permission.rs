@@ -736,6 +736,20 @@ mod tests {
     }
 
     #[test]
+    fn rename_symbol_is_denied_read_only_asked_by_default_and_floored_on_secrets() {
+        let args = json!({ "path": "src/a.py", "line": 1, "symbol": "f", "new_name": "g" });
+        let rules = forge_config::builtin_deny_rules();
+        let decide_as = |mode, path: &str| {
+            let mut args = args.clone();
+            args["path"] = json!(path);
+            decide(mode, SideEffect::Write, "rename_symbol", &args, &rules)
+        };
+        assert_eq!(decide_as(PermissionMode::Plan, "src/a.py"), Deny);
+        assert_eq!(decide_as(PermissionMode::Default, "src/a.py"), Ask);
+        assert_eq!(decide_as(PermissionMode::Bypass, ".env"), Deny);
+    }
+
+    #[test]
     fn accept_edits_allows_write_and_shell() {
         assert_eq!(
             decide_mode(PermissionMode::AcceptEdits, SideEffect::Write),
