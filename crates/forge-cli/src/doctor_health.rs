@@ -412,20 +412,53 @@ pub(crate) fn lsp_section() -> Option<(&'static str, Vec<Check>)> {
 }
 
 fn lsp_nav_check(config: &forge_config::LspConfig) -> Check {
-    match forge_lsp::LspRegistry::from_config_nav(config).nav_candidate() {
-        Some(server) => check(
-            Status::Ok,
-            "lsp navigation",
-            format!("the lsp tool will use `{server}` for Python"),
-            None,
-        ),
-        None => check(
+    let python = forge_lsp::LspRegistry::from_config_nav(config).nav_candidate();
+    let configured = |lang: &str, default: &str| {
+        let command = config
+            .servers
+            .get(lang)
+            .map_or(default, |entry| entry.command.as_str());
+        forge_lsp::registry::which(command).map(|_| command.to_string())
+    };
+    let (status, detail) = lsp_nav_summary(
+        python,
+        configured("rust", "rust-analyzer"),
+        configured("typescript", "typescript-language-server"),
+    );
+    check(status, "lsp navigation", detail, None)
+}
+
+/// One line naming the server each language will use, and which languages have none.
+fn lsp_nav_summary(
+    python: Option<String>,
+    rust: Option<String>,
+    typescript: Option<String>,
+) -> (Status, String) {
+    let langs = [
+        ("Python", python),
+        ("Rust", rust),
+        ("TypeScript/JavaScript", typescript),
+    ];
+    let found: Vec<String> = langs
+        .iter()
+        .filter_map(|(lang, server)| Some(format!("{lang} via `{}`", server.as_ref()?)))
+        .collect();
+    let missing: Vec<&str> = langs
+        .iter()
+        .filter(|(_, server)| server.is_none())
+        .map(|(lang, _)| *lang)
+        .collect();
+    if found.is_empty() {
+        return (
             Status::Warn,
-            "lsp navigation",
-            "no Python language server found (ty, pyright-langserver, basedpyright-langserver): the lsp tool will report unavailable",
-            None,
-        ),
+            "no language server found (ty or pyright-langserver, rust-analyzer, typescript-language-server): the lsp tool will report unavailable".to_string(),
+        );
     }
+    let mut detail = format!("the lsp tool will use {}", found.join(", "));
+    if !missing.is_empty() {
+        detail.push_str(&format!("; no server found for {}", missing.join(", ")));
+    }
+    (Status::Ok, detail)
 }
 
 fn lsp_checks(config: &forge_config::LspConfig) -> Vec<Check> {
@@ -454,6 +487,23 @@ fn lsp_checks(config: &forge_config::LspConfig) -> Vec<Check> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn lsp_navigation_names_the_server_per_language_and_what_is_missing() {
+        let (status, detail) = lsp_nav_summary(
+            Some("pyright-langserver".into()),
+            None,
+            Some("typescript-language-server".into()),
+        );
+        assert_eq!(status, Status::Ok);
+        assert_eq!(
+            detail,
+            "the lsp tool will use Python via `pyright-langserver`, TypeScript/JavaScript via `typescript-language-server`; no server found for Rust"
+        );
+        let (status, detail) = lsp_nav_summary(None, None, None);
+        assert_eq!(status, Status::Warn);
+        assert!(detail.contains("will report unavailable"), "{detail}");
+    }
 
     /// `forge doctor` is the command people actually run when Forge feels wrong. A subscription
     /// that has silently vanished from routing must appear there, with its reason and how long it

@@ -250,12 +250,7 @@ impl LspRegistry {
         arm_idle_timer(&mut slot, entry.clone(), generation, ttl);
 
         let cold_start = slot.server.is_none();
-        // A cold tsserver loads the whole project before its first answer.
-        let (deadline, budget) = if cold_start && is_ts {
-            (deadline + nav_ts::COLD_LOAD, budget + nav_ts::COLD_LOAD)
-        } else {
-            (deadline, budget)
-        };
+        let (deadline, budget) = nav_ts::cold_budget(cold_start && is_ts, deadline, budget);
         if slot.server.is_none() {
             let now = Instant::now();
             if let Some(reason) = slot.abandoned.clone() {
@@ -303,7 +298,8 @@ impl LspRegistry {
                     stderr_clause(&cause)
                 );
                 return Err(NavFailure::Unavailable(format!(
-                    "{lang} language server initialization failed: {error}"
+                    "{lang} language server initialization failed: {error}{}",
+                    stderr_clause(&cause)
                 )));
             }
             slot.server = Some(server);
@@ -355,7 +351,12 @@ impl LspRegistry {
         let watches_progress = req.op == NavOp::References || lang == "rust" || is_ts;
         if watches_progress && payload_is_empty(&payload) {
             let server = slot.server.as_mut().expect("server set above");
-            while server.is_indexing() && tokio::time::Instant::now() < deadline {
+            // An empty first answer from a newly started rust-analyzer is retried until the
+            // server has been quiet for a moment (see `nav_rust::QUIET_POLLS`).
+            let mut quiet = nav_rust::quiet_polls_at_start(cold_start, lang);
+            while (server.is_indexing() || quiet < nav_rust::QUIET_POLLS)
+                && tokio::time::Instant::now() < deadline
+            {
                 tokio::time::sleep(INDEX_POLL).await;
                 match request_op(server, req.op, &uri, &located, req.symbol, deadline).await {
                     Ok(next) => payload = parse_payload(req.op, &next),
@@ -364,8 +365,14 @@ impl LspRegistry {
                 if !payload_is_empty(&payload) {
                     break;
                 }
+                quiet = if server.has_settled_once() {
+                    quiet + 1
+                } else {
+                    0
+                };
             }
-            if payload_is_empty(&payload) && server.is_indexing() && lang == "rust" {
+            let unsettled = server.is_indexing() || quiet < nav_rust::QUIET_POLLS;
+            if payload_is_empty(&payload) && unsettled && lang == "rust" {
                 return Err(NavFailure::Unavailable(nav_rust::INDEXING_MSG.into()));
             }
             if payload_is_empty(&payload) && server.is_indexing() && is_ts {

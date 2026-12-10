@@ -11,7 +11,20 @@ pub(crate) const LOADING_MSG: &str =
 
 /// Extra time the first request to a newly started server may take: with the syntax server off it
 /// waits for the project to load (about 8 s for a 1,200-file React Native app on a busy laptop).
-pub(crate) const COLD_LOAD: std::time::Duration = std::time::Duration::from_secs(20);
+const COLD_LOAD: std::time::Duration = std::time::Duration::from_secs(20);
+
+/// The deadline and budget of a request, extended when it is the first to a new server.
+pub(crate) fn cold_budget(
+    cold: bool,
+    deadline: tokio::time::Instant,
+    budget: std::time::Duration,
+) -> (tokio::time::Instant, std::time::Duration) {
+    if cold {
+        (deadline + COLD_LOAD, budget + COLD_LOAD)
+    } else {
+        (deadline, budget)
+    }
+}
 
 const ROOT_MARKERS: [&str; 3] = ["tsconfig.json", "jsconfig.json", "package.json"];
 

@@ -19,6 +19,21 @@ pub(crate) fn untrusted_msg(root: &Path) -> String {
 }
 
 /// Whether a language server for `lang` may be started for the project at `root`.
+/// Consecutive quiet polls (250 ms each, no open progress task) after which an empty answer from
+/// a newly started rust-analyzer is believed. Before the workspace is loaded it answers
+/// "no references" to everything, and its first progress report can arrive after that answer;
+/// between loading phases it is briefly quiet, hence more than one poll.
+pub(crate) const QUIET_POLLS: u32 = 4;
+
+/// Where the quiet count starts: only a newly started rust-analyzer has to earn it.
+pub(crate) fn quiet_polls_at_start(cold_start: bool, lang: &str) -> u32 {
+    if cold_start && lang == "rust" {
+        0
+    } else {
+        QUIET_POLLS
+    }
+}
+
 pub(crate) fn gate(lang: &str, root: &Path, trusted: impl Fn(&Path) -> bool) -> Result<(), String> {
     if lang == "rust" && !trusted(root) {
         return Err(untrusted_msg(root));

@@ -34,6 +34,8 @@ pub struct LspServer {
     pub(crate) capabilities: Value,
     /// Open `$/progress` tokens; a non-empty set means the server is still indexing.
     progress_active: HashSet<String>,
+    /// Whether the server has opened any `$/progress` task since it started.
+    progress_seen: bool,
     /// Bounded tail of the server's stderr. A server that dies during the handshake reports the
     /// real cause here (a missing rustup component, a bad config) while stdout only shows EOF.
     stderr: Arc<Mutex<String>>,
@@ -124,6 +126,7 @@ impl LspServer {
             doc_hashes: HashMap::new(),
             capabilities: Value::Null,
             progress_active: HashSet::new(),
+            progress_seen: false,
             stderr,
             stderr_reader,
             memory_guard,
@@ -332,6 +335,13 @@ impl LspServer {
         !self.progress_active.is_empty()
     }
 
+    /// Whether the server has finished at least its first reported task. A newly started
+    /// rust-analyzer answers "nothing" before it has loaded the workspace, and before its first
+    /// progress report, so until this holds an empty answer says nothing about the code.
+    pub(crate) fn has_settled_once(&self) -> bool {
+        self.progress_seen && self.progress_active.is_empty()
+    }
+
     /// Send one request and wait for its response, answering the server's own requests and
     /// discarding everything else. A passed `deadline` sends `$/cancelRequest`.
     pub(crate) async fn request(
@@ -414,6 +424,7 @@ impl LspServer {
             match msg.pointer("/params/value/kind").and_then(Value::as_str) {
                 Some("begin") => {
                     self.progress_active.insert(token);
+                    self.progress_seen = true;
                 }
                 Some("end") => {
                     self.progress_active.remove(&token);

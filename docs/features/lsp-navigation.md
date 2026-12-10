@@ -47,13 +47,23 @@ nothing is inlined.
   post-edit diagnostics already started is reused, never doubled. While it is still indexing, an
   empty answer is retried within the budget and then returns `[lsp:unavailable] rust-analyzer is
   still indexing this project; try again`. A missing binary says so and names
-  `rustup component add rust-analyzer`.
+  `rustup component add rust-analyzer`. A newly started rust-analyzer answers "nothing" before it has
+  loaded the workspace and before its first progress report, so an empty first answer is retried
+  until the server has reported progress and then been quiet for a second (`nav_rust::QUIET_POLLS`).
+  A non-empty first answer is returned as it is and can still be incomplete while the standard
+  library loads (a call through an iterator closure was missing in one check); waiting for
+  rust-analyzer's `experimental/serverStatus` quiescent flag is the proper fix and is not done.
 - TypeScript and JavaScript (`.ts .tsx .mts .cts .js .jsx .mjs .cjs`): `typescript-language-server
   --stdio` from `PATH` (or `[lsp.servers.typescript]`, which also covers JavaScript), started
   lazily and keyed by `(typescript, project root)`; one server serves both languages of a project.
   Post-edit diagnostics for `.ts`/`.tsx` use the same key and share it (diagnostics keys `.js` files
   separately and does not map `.mts .cts .mjs .cjs`). The server resolves `typescript` from the
-  project's `node_modules`; without one it refuses to start and the tool says so. Root: the nearest
+  project's `node_modules`; a project without one uses the install behind `tsserver` on `PATH`
+  (`initializationOptions.tsserver.path`), and with neither the server refuses to start and the
+  tool says so. Forge starts it with `tsserver.useSyntaxServer = never`: the syntax-only helper
+  answers while the project loads and answers wrongly without saying so (`any` for a hover, only
+  the open file for `symbols`), so the first request waits for the loaded project instead and gets
+  20 s on top of its budget (about 8 s for a 1,200-file app). Root: the nearest
   ancestor with `tsconfig.json`, `jsconfig.json` or `package.json` inside the workspace, else the
   workspace. While the server is loading, an empty answer is retried within the budget and then
   returns `[lsp:unavailable] typescript-language-server is still loading this project; try again`.
@@ -74,8 +84,9 @@ nothing is inlined.
 
 ## Budgets and safety
 
-- 10 s for `definition`/`hover`, 15 s for `references`, covering lock wait, spawn, initialize,
-  re-sync and the request. On the deadline Forge sends `$/cancelRequest`.
+- 10 s for `definition`/`implementation`/`hover`, 15 s for `references` and `symbols`, covering
+  lock wait, spawn, initialize, re-sync and the request; the first request to a newly started
+  TypeScript server gets 20 s more. On the deadline Forge sends `$/cancelRequest`.
 - Total output is capped at 6 KB. Paths are workspace-relative.
 - Files changed on disk by shell commands or scripts are re-sent to the server before each call.
 - Up to two analyzer processes (`MAX_LIVE_SERVERS = 2`) run at once, shared with post-edit
