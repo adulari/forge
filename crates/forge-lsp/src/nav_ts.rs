@@ -49,6 +49,29 @@ pub(crate) fn gate(lang: &str, root: &Path, trusted: impl Fn(&Path) -> bool) -> 
     Ok(())
 }
 
+/// typescript-language-server refuses to start for a project without its own `typescript`
+/// install (no `node_modules`: a fresh clone, a scripts folder). Point it at the one behind
+/// `tsserver` on `PATH` so navigation still works there. `None` when the project has its own, or
+/// when there is no global one either (the server then says what is missing).
+pub(crate) fn initialization_options(root: &Path) -> Option<serde_json::Value> {
+    if root
+        .ancestors()
+        .any(|dir| dir.join("node_modules/typescript/lib/tsserver.js").exists())
+    {
+        return None;
+    }
+    global_tsserver(crate::registry::which("tsserver")?.as_path())
+        .map(|lib| serde_json::json!({ "tsserver": { "path": lib } }))
+}
+
+/// `<package>/lib/tsserver.js` for a `tsserver` launcher (`<package>/bin/tsserver`, usually
+/// reached through a symlink on `PATH`).
+fn global_tsserver(launcher: &Path) -> Option<PathBuf> {
+    let launcher = launcher.canonicalize().ok()?;
+    let lib = launcher.parent()?.parent()?.join("lib").join("tsserver.js");
+    lib.exists().then_some(lib)
+}
+
 /// Nearest ancestor of `path` holding tsconfig.json, jsconfig.json or package.json, staying
 /// inside `workspace`; the workspace itself when there is none.
 pub(crate) fn root(path: &Path, workspace: &Path) -> PathBuf {
@@ -108,6 +131,37 @@ mod tests {
             );
         }
         assert!(MISSING_MSG.contains("npm i -g typescript-language-server typescript"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_global_typescript_is_found_through_its_launcher_symlink() {
+        let dir = tempfile::tempdir().unwrap();
+        let base = dir.path().canonicalize().unwrap();
+        let package = base.join("lib/node_modules/typescript");
+        std::fs::create_dir_all(package.join("bin")).unwrap();
+        std::fs::create_dir_all(package.join("lib")).unwrap();
+        std::fs::write(package.join("bin/tsserver"), "").unwrap();
+        std::fs::create_dir_all(base.join("bin")).unwrap();
+        let link = base.join("bin/tsserver");
+        std::os::unix::fs::symlink(package.join("bin/tsserver"), &link).unwrap();
+        assert_eq!(global_tsserver(&link), None, "no lib/tsserver.js yet");
+        std::fs::write(package.join("lib/tsserver.js"), "").unwrap();
+        assert_eq!(
+            global_tsserver(&link),
+            Some(package.join("lib/tsserver.js"))
+        );
+    }
+
+    #[test]
+    fn a_project_with_its_own_typescript_gets_no_override() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("app").join("pkg");
+        let lib = dir.path().join("app/node_modules/typescript/lib");
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::create_dir_all(&lib).unwrap();
+        std::fs::write(lib.join("tsserver.js"), "").unwrap();
+        assert_eq!(initialization_options(&root), None);
     }
 
     #[test]

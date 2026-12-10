@@ -285,7 +285,11 @@ impl LspRegistry {
             };
             let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
             let root_uri = path_to_uri(&root);
-            let options = initialization_options_for(rust_profile);
+            let options = if is_ts {
+                nav_ts::initialization_options(&root)
+            } else {
+                initialization_options_for(rust_profile)
+            };
             if let Err(error) = server.initialize_nav(&root_uri, remaining, options).await {
                 let cause = server.stderr_summary().await;
                 slot.record_failure(now);
