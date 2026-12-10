@@ -225,6 +225,8 @@ pub(crate) fn verb(name: &str) -> String {
         "submit_result" => "Result",
         "run_code" => "Script",
         "python" => "Python",
+        "lsp" => "Lookup",
+        "rename_symbol" => "Rename",
         other => return other.to_string(),
     }
     .to_string()
@@ -343,7 +345,7 @@ pub(crate) fn status_mark(card: &ToolCard, tick: Option<usize>, awaiting: bool) 
 fn header_row(card: &ToolCard, tick: Option<usize>, awaiting: bool) -> TextLine<'static> {
     let (mark, mark_style) = status_mark(card, tick, awaiting);
     let (verb_text, target) = if card.group.is_empty() {
-        (verb(&card.name), headline(&card.name, &card.args))
+        (verb(&card.name), card_headline(card))
     } else {
         let n = card.group.len() + 1;
         let noun = if card.name == "read_file" {
@@ -687,6 +689,8 @@ pub(crate) fn headline(name: &str, args: &str) -> String {
         "apply_patch" => get("path").map(show_path).or_else(|| get("cwd")),
         "search" | "grep" => get("pattern").or_else(|| get("query")),
         "glob" => get("pattern"),
+        "lsp" => Some(super::nav_labels::lsp_label(&value)),
+        "rename_symbol" => Some(super::nav_labels::rename_label(&value)),
         "web_fetch" => get("url"),
         "web_search" => get("query"),
         _ => None,
@@ -700,6 +704,16 @@ pub(crate) fn headline(name: &str, args: &str) -> String {
         })
         .map(|s| oneline(&s))
         .unwrap_or_default()
+}
+
+/// [`headline`] of a finished call, with the result's own facts where the label has room for
+/// them: a rename says how many files it touched.
+pub(crate) fn card_headline(card: &ToolCard) -> String {
+    let label = headline(&card.name, &card.args);
+    if card.name == "rename_symbol" && card.status == CardStatus::Ok {
+        return super::nav_labels::with_files(label, &card.summary);
+    }
+    label
 }
 
 /// The expanded card's argument rows, in a stable, human-first order: the identifying argument
@@ -1144,5 +1158,23 @@ mod tests {
             "{rows:?}"
         );
         assert!(!rows[0].contains("internal prompt"));
+    }
+
+    #[test]
+    fn code_navigation_cards_read_as_sentences() {
+        assert_eq!(verb("lsp"), "Lookup");
+        assert_eq!(verb("rename_symbol"), "Rename");
+        let args = r#"{"op":"definition","path":"src/math.ts","line":3,"symbol":"add"}"#;
+        assert_eq!(headline("lsp", args), "Definition of add · src/math.ts:3");
+        assert_eq!(headline("lsp", "{}"), "lsp");
+        assert_eq!(headline("lsp", "not json"), "not json");
+        let rename = r#"{"path":"a.ts","line":2,"symbol":"add","new_name":"sum"}"#;
+        let mut c = card("rename_symbol", rename);
+        assert_eq!(card_headline(&c), "add -> sum");
+        c.status = CardStatus::Ok;
+        c.summary = "renamed add -> sum: 6 edits in 4 files".into();
+        assert_eq!(card_headline(&c), "add -> sum · 4 files");
+        c.status = CardStatus::Failed;
+        assert_eq!(card_headline(&c), "add -> sum");
     }
 }
