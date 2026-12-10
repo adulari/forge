@@ -35,7 +35,7 @@ export interface GroupCall {
 
 type Category =
   | { kind: "read" | "list" | "search" | "shell" | "script" | "created" | "edited" | "deleted" }
-  | { kind: "fetch" | "webSearch" | "agents" | "tasks" }
+  | { kind: "fetch" | "webSearch" | "agents" | "tasks" | "lookup" | "renamed" }
   | { kind: "mcp" | "other"; name: string };
 
 export interface Tally {
@@ -90,6 +90,10 @@ function categoryOf(call: GroupCall): Category {
     case "grep":
     case "glob":
       return { kind: "search" };
+    case "lsp":
+      return { kind: "lookup" };
+    case "rename_symbol":
+      return { kind: "renamed" };
     case "shell":
     case "shell_job":
     case "python":
@@ -180,11 +184,51 @@ export function pythonCode(args: string): string {
   return field(args, ["code"]) ?? "";
 }
 
+const LSP_LEADS: Record<string, string> = {
+  definition: "Definition of",
+  references: "References to",
+  implementation: "Implementations of",
+  hover: "Type of",
+};
+
+function lspLabel(args: string, cwd: string | null): string {
+  const op = field(args, ["op"]) ?? "";
+  if (op === "symbols") {
+    const query = field(args, ["query"]);
+    return query ? `Symbols matching "${query}"` : "Symbols";
+  }
+  const lead = LSP_LEADS[op];
+  if (!lead) return "lsp";
+  const symbol = field(args, ["symbol"]);
+  const path = field(args, ["path"]);
+  const line = parseArgs(args)?.line;
+  const at = path ? `${shortenPath(displayPath(path, cwd))}${typeof line === "number" || (typeof line === "string" && line) ? `:${line}` : ""}` : "";
+  const what = symbol ? `${lead} ${symbol}` : lead.split(" ")[0];
+  return at ? `${what} · ${at}` : what;
+}
+
+function renameLabel(args: string): string {
+  const from = field(args, ["symbol"]);
+  const to = field(args, ["new_name"]);
+  return from && to ? `${from} -> ${to}` : "rename_symbol";
+}
+
+/** The file count of a finished rename, from its result's first line
+ * (`renamed add -> sum: 4 edits in 2 files`). Null while running or when the line has no count. */
+export function renamedFiles(result: string | null): number | null {
+  const m = /^renamed .*: \d+ edits? in (\d+) files?/.exec(result ?? "");
+  return m ? Number(m[1]) : null;
+}
+
 export function headline(name: string, args: string): string {
   const tool = bareToolName(name);
   const cwd = field(args, ["cwd"]);
   let first: string | null = null;
   switch (tool) {
+    case "lsp":
+      return lspLabel(args, cwd);
+    case "rename_symbol":
+      return renameLabel(args);
     case "shell":
       first = field(args, ["command"]);
       if (!first) {
@@ -374,6 +418,10 @@ function counted(t: Tally, tense: Tense): string {
       return `${v("searched for", "search for")} ${plural(n, "pattern", "patterns")}`;
     case "shell":
       return `${v("ran", "run")} ${plural(n, "shell command", "shell commands")}`;
+    case "lookup":
+      return `${v("ran", "run")} ${plural(n, "code lookup", "code lookups")}`;
+    case "renamed":
+      return `${v("renamed", "rename")} ${plural(n, "symbol", "symbols")}`;
     case "script":
       if (t.scriptCalls > 0 && t.scriptsUncounted === 0) {
         return `${v("ran", "run")} ${plural(t.scriptCalls, "tool call", "tool calls")} in ${plural(n, "script", "scripts")}`;
@@ -408,6 +456,7 @@ const SINGLE_VERBS: Partial<Record<Category["kind"], [string, string]>> = {
   shell: ["ran", "run"],
   created: ["created", "create"],
   edited: ["edited", "edit"],
+  renamed: ["renamed", "rename"],
   deleted: ["deleted", "delete"],
   fetch: ["fetched", "fetch"],
   webSearch: ["searched the web for", "search the web for"],
@@ -415,7 +464,7 @@ const SINGLE_VERBS: Partial<Record<Category["kind"], [string, string]>> = {
 
 function single(t: Tally, tense: Tense): string | null {
   const target = t.target.trim();
-  if (!target || tallyCount(t) !== 1) return null;
+  if (!target || tallyCount(t) !== 1 || target === "rename_symbol") return null;
   const verbs = SINGLE_VERBS[t.category.kind];
   if (!verbs) return null;
   const verb = tense === "past" ? verbs[0] : verbs[1];

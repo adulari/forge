@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { mergeEdits } from "./editMerge";
+import { editedPath, mergeEdits } from "./editMerge";
 import type { CallStatus, ToolGroupCall } from "./toolGroups";
 
 function call(key: string, tool: string, args: object, over: Partial<{ status: CallStatus; adds: number; dels: number; result: string | null }> = {}): ToolGroupCall {
@@ -37,5 +37,14 @@ describe("mergeEdits", () => {
       call("d", "edit_file", { path: "y" }, { status: "running", result: null }),
     ]);
     expect(rows.every((r) => r.kind === "call")).toBe(true);
+  });
+
+  it("never merges a rename into a file edit or attributes it to a file", () => {
+    const rename = (key: string) => call(key, "rename_symbol", { path: "src/a.ts", symbol: "f", new_name: "g" });
+    const rows = mergeEdits([call("a", "edit_file", { path: "src/a.ts" }), rename("b"), call("c", "edit_file", { path: "src/a.ts" }), rename("d")]);
+    expect(rows.map((r) => r.kind)).toEqual(["edits", "call", "call"]);
+    expect(rows[0]).toMatchObject({ kind: "edits", path: "src/a.ts" });
+    expect(rows[0].kind === "edits" && rows[0].calls).toHaveLength(2);
+    expect(editedPath(rename("x"))).toBeNull();
   });
 });

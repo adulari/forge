@@ -5,7 +5,7 @@
 import { headEllipsis } from "../components/review/pathTruncate";
 import { tildify } from "./pathDisplay";
 import { scriptCalls, scriptHeadline, scriptSource, scriptVerb } from "./scriptCalls";
-import { bareToolName, displayPath, field, headline, pythonCode } from "./toolGroups";
+import { bareToolName, displayPath, field, headline, pythonCode, renamedFiles } from "./toolGroups";
 import { parseArgs, summarizeToolArgs } from "./toolRows";
 
 const VERBS: Record<string, string> = {
@@ -31,6 +31,8 @@ const VERBS: Record<string, string> = {
   update_tasks: "Tasks",
   run_code: "Script",
   python: "Python",
+  lsp: "Lookup",
+  rename_symbol: "Rename",
 };
 
 const PATH_TOOLS = new Set(["read_file", "write_file", "edit_file", "multi_edit", "append_file", "list_dir", "notebook_edit"]);
@@ -75,7 +77,12 @@ export function callHeadline(name: string | null, args: string, result: string |
     const path = field(args, ["path", "file_path", "notebook_path"]);
     if (path) return headEllipsis(tildify(displayPath(path, field(args, ["cwd"]))), PATH_MAX);
   }
-  return headline(tool, args) || summarizeToolArgs(args, 80);
+  const label = headline(tool, args) || summarizeToolArgs(args, 80);
+  if (tool === "rename_symbol") {
+    const files = renamedFiles(result);
+    if (files !== null) return `${label} · ${files} ${files === 1 ? "file" : "files"}`;
+  }
+  return label;
 }
 
 const LEAD_KEYS = ["command", "commands", "path", "file_path", "pattern", "query", "url", "code", "script"];
