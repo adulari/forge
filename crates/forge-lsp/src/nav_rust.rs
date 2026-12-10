@@ -7,7 +7,8 @@ pub(crate) const INDEXING_MSG: &str =
     "rust-analyzer is still indexing this project; try again in a few seconds";
 pub(crate) const MISSING_MSG: &str =
     "rust-analyzer is not on PATH (install it with `rustup component add rust-analyzer`)";
-pub(crate) const UNSUPPORTED_MSG: &str = "only Python and Rust files are supported";
+pub(crate) const UNSUPPORTED_MSG: &str =
+    "only Python, Rust, TypeScript and JavaScript files are supported";
 
 pub(crate) fn untrusted_msg(root: &Path) -> String {
     format!(

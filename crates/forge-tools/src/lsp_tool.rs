@@ -1,4 +1,5 @@
-//! The `lsp` tool: definition, hover and references from a language server (Python; Rust in a trusted project).
+//! The `lsp` tool: definition, implementation, hover, references and workspace symbols from a language
+//! server (Python; Rust, TypeScript and JavaScript in a trusted project).
 //!
 //! `ReadOnly`. The model names a position as path + 1-based line + the identifier as written;
 //! Forge works out the UTF-16 column. A definition that lands outside the workspace (installed
@@ -10,6 +11,7 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use forge_lsp::nav::{Location, NavFailure, NavOp, NavPayload, NavRequest, NavResult};
+use forge_lsp::nav_ops::SymbolHit;
 use forge_lsp::LspRegistry;
 use forge_types::SideEffect;
 use serde_json::{json, Value};
@@ -24,6 +26,7 @@ const WORKSPACE_WINDOW: usize = 3;
 const MAX_DEFINITIONS: usize = 3;
 const MAX_REFERENCE_ROWS: usize = 40;
 const REFERENCE_LINE_CHARS: usize = 120;
+const MAX_SYMBOL_ROWS: usize = 40;
 const OUTPUT_CAP: usize = 6 * 1024;
 
 type PathAllowed = Arc<dyn Fn(&Path) -> bool + Send + Sync>;
@@ -192,14 +195,65 @@ impl LspTool {
         out
     }
 
+    fn symbols(&self, found: &[SymbolHit], workspace: &Path) -> String {
+        if found.is_empty() {
+            return "no symbols found".to_string();
+        }
+        let mut out = String::new();
+        let mut withheld = 0;
+        let mut shown_rows = 0;
+        for hit in found {
+            let Some(path) = &hit.path else { continue };
+            if !(self.path_allowed)(path) {
+                withheld += 1;
+                continue;
+            }
+            if shown_rows == MAX_SYMBOL_ROWS {
+                continue;
+            }
+            shown_rows += 1;
+            let container = hit
+                .container
+                .as_deref()
+                .map(|name| format!(" (in {name})"))
+                .unwrap_or_default();
+            out.push_str(&format!(
+                "{}:{} {} {}{container}\n",
+                shown(path, workspace),
+                hit.line,
+                hit.kind,
+                hit.name
+            ));
+        }
+        let listed = found.len() - withheld;
+        if listed > shown_rows {
+            out.push_str(&format!(
+                "[{shown_rows} of {listed} symbols shown; narrow the query]\n"
+            ));
+        }
+        if withheld > 0 {
+            out.push_str(&format!("[{withheld} symbols withheld by path rules]\n"));
+        }
+        out
+    }
+
     fn render(&self, req: &NavRequest<'_>, result: NavResult, workspace: &Path) -> String {
         let origin = format!("{}:{}", shown(req.path, workspace), req.line);
-        let mut out = format!(
-            "[lsp:{}] {} of `{}` ← {origin}\n",
-            result.server,
-            req.op.label(),
-            req.symbol
-        );
+        let mut out = if req.op == NavOp::Symbols {
+            format!(
+                "[lsp:{}] symbols matching `{}` in the project of {}\n",
+                result.server,
+                req.symbol,
+                shown(req.path, workspace)
+            )
+        } else {
+            format!(
+                "[lsp:{}] {} of `{}` ← {origin}\n",
+                result.server,
+                req.op.label(),
+                req.symbol
+            )
+        };
         if let Some(line) = result.moved_to {
             out.push_str(&format!(
                 "(symbol found on line {line}, not {})\n",
@@ -216,6 +270,7 @@ impl LspTool {
                 out.push('\n');
             }
             NavPayload::Hover(None) => out.push_str("no hover information\n"),
+            NavPayload::Symbols(found) => out.push_str(&self.symbols(found, workspace)),
         }
         if let Some(note) = result.note {
             out.push_str(&format!("[{note}]\n"));
@@ -239,11 +294,12 @@ impl Tool for LspTool {
     }
 
     fn description(&self) -> &str {
-        "Semantic code navigation via the language server (Python, and Rust in a trusted project). Symbol questions — where is it \
-         defined, who uses it, what is its type/signature → lsp; literal text/regex → search. Give \
-         path + line + symbol (the identifier exactly as written on that line); never a column. \
-         definition and hover also resolve into installed libraries and the stdlib and return the \
-         source inline. Read-only."
+        "Semantic code navigation via the language server (Python; Rust, TypeScript and JavaScript in a trusted project). Symbol \
+         questions — where is it defined/implemented, who uses it, what is its type/signature → lsp; \
+         literal text/regex → search. Give path + line + symbol (the identifier exactly as written \
+         on that line); never a column. definition and hover also resolve into installed libraries \
+         and the stdlib and return the source inline. symbols finds declarations by name across the \
+         project: symbol is the query, path any file in it, line not needed. Read-only."
     }
 
     fn side_effect(&self) -> SideEffect {
@@ -254,34 +310,36 @@ impl Tool for LspTool {
         json!({
             "type": "object",
             "properties": {
-                "op": { "type": "string", "enum": ["definition", "hover", "references"] },
-                "path": { "type": "string", "description": "File the symbol is written in." },
-                "line": { "type": "integer", "minimum": 1, "description": "1-based line of the symbol." },
-                "symbol": { "type": "string", "description": "The identifier exactly as written on that line." },
+                "op": { "type": "string", "enum": ["definition", "implementation", "hover", "references", "symbols"] },
+                "path": { "type": "string", "description": "File the symbol is written in (for symbols: any file of the project)." },
+                "line": { "type": "integer", "minimum": 1, "description": "1-based line of the symbol (not needed for symbols)." },
+                "symbol": { "type": "string", "description": "The identifier exactly as written on that line (for symbols: the name query)." },
                 "occurrence": { "type": "integer", "minimum": 1, "description": "Which occurrence on the line. Default 1." }
             },
-            "required": ["op", "path", "line", "symbol"]
+            "required": ["op", "path", "symbol"]
         })
     }
 
     async fn run(&self, args: &Value) -> Result<String, ToolError> {
         let op = match str_arg(args, "op")? {
             "definition" => NavOp::Definition,
+            "implementation" => NavOp::Implementation,
             "hover" => NavOp::Hover,
             "references" => NavOp::References,
+            "symbols" => NavOp::Symbols,
             other => {
                 return Err(ToolError::BadArgs(format!(
-                    "unknown op '{other}' (expected definition|hover|references)"
+                    "unknown op '{other}' (expected definition|implementation|hover|references|symbols)"
                 )))
             }
         };
         let path = str_arg(args, "path")?;
         let symbol = str_arg(args, "symbol")?;
-        let line = args
-            .get("line")
-            .and_then(Value::as_u64)
-            .filter(|line| *line >= 1)
-            .ok_or_else(|| ToolError::BadArgs("expected integer 'line' >= 1".into()))?;
+        let line = match args.get("line").and_then(Value::as_u64) {
+            Some(line) if line >= 1 => line,
+            _ if op == NavOp::Symbols => 1,
+            _ => return Err(ToolError::BadArgs("expected integer 'line' >= 1".into())),
+        };
         let occurrence = args
             .get("occurrence")
             .and_then(Value::as_u64)
@@ -335,15 +393,22 @@ mod tests {
     }
 
     fn tool(dir: &Path, answer: Value, allowed: bool) -> LspTool {
+        tool_for(dir, "python", answer, allowed)
+    }
+
+    fn tool_for(dir: &Path, lang: &str, answer: Value, allowed: bool) -> LspTool {
         let replay = dir.join("replay");
-        let frames = [
-            json!({"jsonrpc":"2.0","id":1,"result":{"capabilities":{}}}),
-            json!({"jsonrpc":"2.0","id":2,"result":answer}),
-        ];
+        let mut frames = vec![json!({"jsonrpc":"2.0","id":1,"result":{"capabilities":{}}})];
+        if lang == "typescript" {
+            // A cold tsserver gets a throwaway hover before the real request.
+            frames.push(json!({"jsonrpc":"2.0","id":2,"result":null}));
+        }
+        let answer_id = frames.len() + 1;
+        frames.push(json!({"jsonrpc":"2.0","id":answer_id,"result":answer}));
         std::fs::write(&replay, frames.iter().flat_map(frame).collect::<Vec<u8>>()).unwrap();
         let mut config = LspConfig::default();
         config.servers.insert(
-            "python".into(),
+            lang.into(),
             LspServerEntry {
                 command: "/bin/sh".into(),
                 args: vec![
@@ -493,6 +558,139 @@ mod tests {
             err.to_string().contains("symbol 'zzz' not on line 1"),
             "{err}"
         );
+    }
+
+    fn ts_tool(dir: &Path, answer: Value, allowed: bool) -> LspTool {
+        tool_for(dir, "typescript", answer, allowed)
+    }
+
+    fn ts_args(op: &str, line: u32, symbol: &str) -> Value {
+        json!({"op": op, "path": "src/app.ts", "line": line, "symbol": symbol})
+    }
+
+    fn ts_project(dir: &Path) -> PathBuf {
+        let workspace = dir.join("ws");
+        std::fs::create_dir_all(workspace.join("src")).unwrap();
+        std::fs::write(workspace.join("tsconfig.json"), "{}").unwrap();
+        std::fs::write(
+            workspace.join("src/app.ts"),
+            "import { helper } from './util';\nhelper();\n",
+        )
+        .unwrap();
+        std::fs::write(
+            workspace.join("src/util.ts"),
+            "export function helper() {}\n",
+        )
+        .unwrap();
+        workspace
+    }
+
+    #[tokio::test]
+    async fn typescript_needs_trust_and_names_forge_trust() {
+        let _gate = GATE.lock().await;
+        let dir = tempfile::tempdir().unwrap();
+        let workspace = ts_project(dir.path());
+        std::env::remove_var(forge_config::project_trust::TRUST_ENV);
+        let tool = ts_tool(dir.path(), Value::Null, true);
+        let out = call(&tool, &workspace, ts_args("definition", 2, "helper"))
+            .await
+            .unwrap();
+        assert!(
+            out.starts_with("[lsp:unavailable]") && out.contains("forge trust"),
+            "{out}"
+        );
+    }
+
+    #[tokio::test]
+    async fn typescript_definition_symbols_and_implementation_render() {
+        let _gate = GATE.lock().await;
+        std::env::set_var(forge_config::project_trust::TRUST_ENV, "1");
+        let dir = tempfile::tempdir().unwrap();
+        let workspace = ts_project(dir.path());
+        let util = format!("file://{}", workspace.join("src/util.ts").display());
+        let loc = json!([{"uri": util, "range": {"start": {"line": 0, "character": 16}, "end": {"line": 0, "character": 22}}}]);
+
+        let tool_def = ts_tool(dir.path(), loc.clone(), true);
+        let out = call(&tool_def, &workspace, ts_args("definition", 2, "helper")).await;
+        let out = out.unwrap();
+        assert!(
+            out.contains("definition of `helper` ← src/app.ts:2")
+                && out.contains("src/util.ts:1:17")
+                && out.contains("export function helper"),
+            "{out}"
+        );
+        drop(tool_def);
+
+        let tool_impl = ts_tool(dir.path(), loc, true);
+        let out = call(
+            &tool_impl,
+            &workspace,
+            ts_args("implementation", 2, "helper"),
+        )
+        .await
+        .unwrap();
+        assert!(
+            out.contains("implementation of `helper`") && out.contains("src/util.ts:1:17"),
+            "{out}"
+        );
+        drop(tool_impl);
+
+        let hits: Vec<Value> = (0..45)
+            .map(|n| {
+                let file = if n == 3 { "secret.pem" } else { "util.ts" };
+                json!({"name": format!("helper{n}"), "kind": 12, "containerName": "util",
+                    "location": {"uri": format!("file://{}", workspace.join("src").join(file).display()),
+                    "range": {"start": {"line": n, "character": 0}, "end": {"line": n, "character": 1}}}})
+            })
+            .collect();
+        let tool_sym = LspTool {
+            path_allowed: Arc::new(|p| p.extension().is_none_or(|e| e != "pem")),
+            ..ts_tool(dir.path(), Value::Array(hits), true)
+        };
+        let args = json!({"op": "symbols", "path": "src/app.ts", "symbol": "helper"});
+        let out = call(&tool_sym, &workspace, args).await.unwrap();
+        std::env::remove_var(forge_config::project_trust::TRUST_ENV);
+        assert!(
+            out.starts_with("[lsp:sh] symbols matching `helper` in the project of src/app.ts\n"),
+            "{out}"
+        );
+        assert!(
+            out.contains("src/util.ts:1 function helper0 (in util)\n"),
+            "{out}"
+        );
+        assert!(
+            !out.contains("secret.pem") && !out.contains("helper3 "),
+            "{out}"
+        );
+        assert!(
+            out.contains("[40 of 44 symbols shown; narrow the query]"),
+            "{out}"
+        );
+        assert!(out.contains("[1 symbols withheld by path rules]"), "{out}");
+    }
+
+    #[tokio::test]
+    async fn symbols_does_not_need_a_line_and_other_ops_still_do() {
+        let _gate = GATE.lock().await;
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("main.py"), "a = 1\n").unwrap();
+        let tool = tool(dir.path(), json!([]), true);
+        let err = call(
+            &tool,
+            dir.path(),
+            json!({"op": "hover", "path": "main.py", "symbol": "a"}),
+        )
+        .await
+        .unwrap_err();
+        assert!(err.to_string().contains("'line'"), "{err}");
+        let out = call(
+            &tool,
+            dir.path(),
+            json!({"op": "symbols", "path": "main.py", "symbol": "a"}),
+        )
+        .await
+        .unwrap();
+        assert!(out.contains("no symbols found"), "{out}");
     }
 
     #[test]
