@@ -504,11 +504,20 @@ impl Session {
         // it (PR3 shadow snapshots; first touch per path per turn wins). The target path is read via
         // the centralized `extract_path_arg`, so a write tool naming its arg `file_path`/`target`
         // still gets snapshotted (and is subject to the same secret-deny / permission path logic).
-        let write_path = (allowed && side_effect == forge_types::SideEffect::Write)
-            .then(|| forge_types::extract_path_arg(&effective_args))
-            .flatten()
-            .map(std::path::PathBuf::from);
-        if let Some(path) = &write_path {
+        let mut write_paths: Vec<std::path::PathBuf> = Vec::new();
+        if allowed && side_effect == forge_types::SideEffect::Write {
+            write_paths.extend(
+                forge_types::extract_path_arg(&effective_args).map(std::path::PathBuf::from),
+            );
+            if let Some(tool) = self.tools.get(&call.name) {
+                for target in tool.write_targets(&effective_args).await {
+                    if !write_paths.contains(&target) {
+                        write_paths.push(target);
+                    }
+                }
+            }
+        }
+        for path in &write_paths {
             // Surface a snapshot failure: the write below still proceeds, but `/undo` will NOT be
             // able to restore this file, so the user must be told rather than silently losing the
             // safety net.
@@ -525,7 +534,7 @@ impl Session {
             }
         }
 
-        let lsp_pre_edit = write_path.as_deref().and_then(|p| self.lsp_pre_edit(p));
+        let lsp_pre_edits: Vec<_> = write_paths.iter().map(|p| self.lsp_pre_edit(p)).collect();
 
         let (result, full, ok) = if allowed {
             // Re-borrowed here: the permission gate above needs `&mut self` (classifier side
@@ -561,7 +570,7 @@ impl Session {
             match outcome {
                 Ok(out) => {
                     // Record what we wrote, so a later restore can warn on a manual edit.
-                    if let Some(path) = &write_path {
+                    for (path, lsp_pre_edit) in write_paths.iter().zip(lsp_pre_edits) {
                         let _ = snapshot::record_post_write(
                             &self.checkpoint_root,
                             &self.id,
@@ -653,7 +662,7 @@ impl Session {
             let touched = crate::instructions::touched_paths(
                 &call.name,
                 &effective_args,
-                write_path.as_deref(),
+                write_paths.first().map(std::path::PathBuf::as_path),
             );
             self.with_scoped_instructions(&touched, result)
         } else {

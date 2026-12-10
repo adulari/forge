@@ -100,7 +100,26 @@ nothing is inlined.
   checked against your `read_file` rules regardless.
 - Subagent children do not get the tool, and the CLI bridge does not register it.
 
+## `rename_symbol`
+
+A separate, deferred `Write` tool registered with `lsp` (same flag, same exclusions). Arguments are
+`path`, `line`, `symbol`, optional `occurrence` (resolved exactly as for `lsp`) and `new_name`.
+Forge calls `textDocument/prepareRename` when the server offers it (its refusal becomes the tool
+error), then `textDocument/rename`, and accepts a `WorkspaceEdit` as `changes` or `documentChanges`.
+
+Everything is checked before the first byte is written. File create/rename/delete operations,
+overlapping edits, an edit to a file outside the workspace, an edit to a path the session's rules
+protect (`read_file` must be allowed and `edit_file` not denied for it), and a range whose current
+text is not the old name (the file is not what the server analysed) each refuse the whole rename and
+say which files. Otherwise the edits are applied in memory (UTF-16 columns, last range first) and
+the files are written together; if a write fails, the files already written are restored. The
+dispatcher snapshots every file for `/undo`, tracks them as changed and runs post-edit diagnostics
+on each (`Tool::write_targets`). The next `lsp` call re-syncs changed files from disk.
+
+The result starts `renamed <old> -> <new>: <N> edits in <M> files`, then one line per file (40 max).
+Read-only temper denies the tool, Ask temper prompts; a single-file rename shows its diff first.
+
 ## Not in v0
 
-`rename_symbol`, Go, a Lattice fallback, prewarm, a prompt line, `[lsp]` nav knobs.
+Go, a Lattice fallback, prewarm, a prompt line, `[lsp]` nav knobs.
 Promote the tool to the always-advertised set with `mesh.lean_core_extra = ["lsp"]`.

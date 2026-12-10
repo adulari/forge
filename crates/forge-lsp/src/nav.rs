@@ -121,7 +121,7 @@ pub(crate) fn nav_root(path: &Path, workspace: &Path) -> PathBuf {
 }
 
 impl LspRegistry {
-    fn nav_server(&self, lang: &str) -> Result<(String, Vec<String>), String> {
+    pub(crate) fn nav_server(&self, lang: &str) -> Result<(String, Vec<String>), String> {
         let lang = if nav_ts::is_ts_lang(lang) {
             "typescript"
         } else {
