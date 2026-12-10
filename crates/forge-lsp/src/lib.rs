@@ -17,6 +17,7 @@ pub mod nav;
 mod nav_rust;
 pub mod position;
 pub mod registry;
+pub mod rename;
 pub mod rpc;
 pub mod server;
 pub mod types;

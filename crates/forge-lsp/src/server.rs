@@ -537,6 +537,7 @@ fn initialize_request(
                 "publishDiagnostics": {},
                 "definition": { "linkSupport": true },
                 "references": {},
+                "rename": { "prepareSupport": true },
                 "hover": { "contentFormat": ["plaintext", "markdown"] }
             },
             "general": { "positionEncodings": ["utf-16"] },

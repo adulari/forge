@@ -111,7 +111,7 @@ pub(crate) fn nav_root(path: &Path, workspace: &Path) -> PathBuf {
 }
 
 impl LspRegistry {
-    fn nav_server(&self, lang: &str) -> Result<(String, Vec<String>), String> {
+    pub(crate) fn nav_server(&self, lang: &str) -> Result<(String, Vec<String>), String> {
         if let Some(entry) = self.config.servers.get(lang) {
             return if which(&entry.command).is_some() {
                 Ok((entry.command.clone(), entry.args.clone()))

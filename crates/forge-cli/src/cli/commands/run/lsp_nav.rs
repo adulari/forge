@@ -34,6 +34,23 @@ pub(super) fn build(
                 &rules,
             ) == forge_types::PermissionDecision::Allow
         });
+        let rules = config.permission_rules();
+        forge_tools::rename_tool::register(tools, Arc::clone(&registry), move |path| {
+            let args = serde_json::json!({ "path": path.display().to_string() });
+            let decide = |effect, tool| {
+                forge_core::permission::decide(
+                    forge_types::PermissionMode::Default,
+                    effect,
+                    tool,
+                    &args,
+                    &rules,
+                )
+            };
+            decide(forge_types::SideEffect::ReadOnly, "read_file")
+                == forge_types::PermissionDecision::Allow
+                && decide(forge_types::SideEffect::Write, "edit_file")
+                    != forge_types::PermissionDecision::Deny
+        });
     }
     Some(registry)
 }
@@ -48,10 +65,15 @@ mod tests {
         let mut tools = ToolRegistry::with_core_tools();
         assert!(build(&config, &mut tools).is_none());
         assert!(tools.get("lsp").is_none());
+        assert!(tools.get("rename_symbol").is_none());
 
         config.harness.lsp_nav = true;
         assert!(build(&config, &mut tools).is_some());
         assert!(tools.get("lsp").is_some());
+        assert_eq!(
+            tools.get("rename_symbol").unwrap().side_effect(),
+            forge_types::SideEffect::Write
+        );
     }
 
     #[test]
