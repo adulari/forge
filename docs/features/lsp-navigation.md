@@ -1,22 +1,27 @@
 # Feature: `lsp` navigation tool
 
-> Status: **v0, opt-in; Python, and Rust in a trusted project** (`[harness] lsp_nav = true`, default off). Code:
-> `crates/forge-lsp/src/{nav,position}.rs`, `crates/forge-tools/src/lsp_tool.rs`, wiring in
+> Status: **v0, opt-in; Python, and Rust, TypeScript and JavaScript in a trusted project**
+> (`[harness] lsp_nav = true`, default off). Code:
+> `crates/forge-lsp/src/{nav,nav_ops,nav_rust,nav_ts,position}.rs`, `crates/forge-tools/src/lsp_tool.rs`, wiring in
 > `crates/forge-cli/src/cli/commands/run/lsp_nav.rs`.
 
 ## What it does
 
-A deferred, read-only tool `lsp` with three ops:
+A deferred, read-only tool `lsp` with five ops:
 
 | op | answers |
 |---|---|
 | `definition` | where the symbol is defined; the body is inlined for library code |
 | `hover` | the symbol's type, signature and docstring |
+| `implementation` | where an interface or abstract member is implemented (`textDocument/implementation`), shaped like `definition` |
 | `references` | every use, grouped by file, at most 40 rows |
+| `symbols` | declarations matching a name across the project (`workspace/symbol`), one `path:line kind name` row each, at most 40 rows |
 
 Arguments are `op`, `path`, `line` (1-based), `symbol` (the identifier exactly as written on that
 line) and an optional `occurrence`. Never a column: Forge finds the whole-word match on that line
-(or within three lines of it) and converts to the UTF-16 column the server wants. A dotted symbol
+(or within three lines of it) and converts to the UTF-16 column the server wants. `symbols` takes
+no `line`: `symbol` is the name query and `path` is any file of the project, which picks the
+language and the server (rows whose path the `read_file` rules deny are withheld and counted). A dotted symbol
 such as `json.dumps` lands on its last segment.
 
 The first output line is a header, `[lsp:ty] definition of ...`; failures start with
@@ -31,17 +36,31 @@ nothing is inlined.
 
 ## Servers and roots
 
-- `NAV_LANGS` is Python and Rust. ty and pyright analyse source without executing project
+- `NAV_LANGS` is Python, Rust, TypeScript and JavaScript. ty and pyright analyse source without executing project
   code, so a read-only tool may start them. rust-analyzer runs build scripts and proc-macros, so
   Rust navigation only starts when `project_trust::is_trusted` holds for the project root; an
-  untrusted project gets a one-line `[lsp:unavailable]` that names `forge trust`. gopls is not
-  served.
+  untrusted project gets a one-line `[lsp:unavailable]` that names `forge trust`. typescript-language-server loads the
+  project's own `typescript` and tsconfig language-service plugins, so TypeScript and JavaScript
+  navigation is gated on `project_trust::is_trusted` in the same way. gopls is not served.
 - Rust: `rust-analyzer` from `PATH` (or `[lsp.servers.rust]`), started lazily on first use with the
   same resource profile diagnostics uses. It is keyed by `(rust, project root)`, so a server that
   post-edit diagnostics already started is reused, never doubled. While it is still indexing, an
   empty answer is retried within the budget and then returns `[lsp:unavailable] rust-analyzer is
   still indexing this project; try again`. A missing binary says so and names
   `rustup component add rust-analyzer`.
+- TypeScript and JavaScript (`.ts .tsx .mts .cts .js .jsx .mjs .cjs`): `typescript-language-server
+  --stdio` from `PATH` (or `[lsp.servers.typescript]`, which also covers JavaScript), started
+  lazily and keyed by `(typescript, project root)`; one server serves both languages of a project.
+  Post-edit diagnostics for `.ts`/`.tsx` use the same key and share it (diagnostics keys `.js` files
+  separately and does not map `.mts .cts .mjs .cjs`). The server resolves `typescript` from the
+  project's `node_modules`; without one it refuses to start and the tool says so. Root: the nearest
+  ancestor with `tsconfig.json`, `jsconfig.json` or `package.json` inside the workspace, else the
+  workspace. While the server is loading, an empty answer is retried within the budget and then
+  returns `[lsp:unavailable] typescript-language-server is still loading this project; try again`.
+  On a cold server a `definition` that answers with the file's own import line is retried briefly,
+  because tsserver answers the first requests before it has loaded the program. A missing binary
+  names `npm i -g typescript-language-server typescript`. Results in `node_modules` or `lib.d.ts`
+  follow the same out-of-workspace rule as Python library results (path rules, body inlined).
 - The flag stays default off: the single live-server permit (`MAX_LIVE_SERVERS = 1`, see below) is
   not yet LRU-evicted, so a default-on tool could starve post-edit diagnostics.
 - Server choice: `[lsp.servers.python]` if set, else the first of `ty server`,
@@ -69,6 +88,6 @@ nothing is inlined.
 
 ## Not in v0
 
-`rename_symbol`, `symbols`, Go and TypeScript, a Lattice fallback, prewarm, a prompt line, `[lsp]`
+`rename_symbol`, Go, a Lattice fallback, prewarm, a prompt line, `[lsp]`
 nav knobs, and LRU eviction of the single live-server permit (needed before this can default on).
 Promote the tool to the always-advertised set with `mesh.lean_core_extra = ["lsp"]`.

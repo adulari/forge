@@ -536,11 +536,12 @@ fn initialize_request(
             "textDocument": {
                 "publishDiagnostics": {},
                 "definition": { "linkSupport": true },
+                "implementation": { "linkSupport": true },
                 "references": {},
                 "hover": { "contentFormat": ["plaintext", "markdown"] }
             },
             "general": { "positionEncodings": ["utf-16"] },
-            "workspace": { "configuration": true },
+            "workspace": { "configuration": true, "symbol": {} },
             "window": { "workDoneProgress": true }
         });
         params["workspaceFolders"] = json!([{ "uri": root_uri, "name": "workspace" }]);
