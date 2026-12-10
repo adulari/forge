@@ -260,3 +260,55 @@ async fn a_worktree_create_hook_replaces_git_and_cwd_changed_follows_the_move() 
     assert!(read(&removed).contains(r#""worktree_path":"#));
     let _ = std::fs::remove_dir_all(base);
 }
+
+
+// Native preference contract: the real command/picker hook path, not a seeded SQL preference.
+#[tokio::test]
+async fn model_preference_manual_switch_reset_resume_and_mesh() {
+    use forge_store::UserModelPreference;
+    let base = temp_dir("model-preference-manual");
+    let mut session = session_in(&base, forge_types::PermissionMode::Default, vec![]);
+    let old_id = session.session_id().to_string();
+    session.request_model_switch(Some("ollama::fixture-a".into()), "picker").await.unwrap();
+    assert_eq!(
+        session.store.user_model_preference().unwrap(),
+        UserModelPreference::Pinned { model: "ollama::fixture-a".into(), revision: 1 }
+    );
+    let second = session.store.create_session(&base.display().to_string(), "Default").unwrap();
+    session.store.remember_user_model(&second, Some("ollama::fixture-b")).unwrap();
+    session.reset_fresh_hooked(base.to_str().unwrap()).await.unwrap();
+    let fresh = session.session_id().to_string();
+    assert_ne!(fresh, old_id);
+    assert_eq!(session.pinned_model().unwrap(), &["ollama::fixture-b".to_string()]);
+    assert_eq!(session.store.session_pinned_model(&fresh).unwrap().as_deref(), Some("ollama::fixture-b"));
+    session.reset_resumed_hooked(&old_id).await.unwrap();
+    assert_eq!(session.pinned_model().unwrap(), &["ollama::fixture-a".to_string()]);
+    session.request_model_switch(None, "command").await.unwrap();
+    assert!(session.pinned_model().is_none());
+    assert_eq!(session.store.user_model_preference().unwrap(), UserModelPreference::Mesh { revision: 3 });
+    session.request_model_switch(Some("ollama::sdk-only".into()), "sdk").await.unwrap();
+    assert_eq!(session.store.user_model_preference().unwrap(), UserModelPreference::Mesh { revision: 3 });
+    session.reset_fresh_hooked(base.to_str().unwrap()).await.unwrap();
+    assert!(session.pinned_model().is_none());
+    assert_eq!(session.store.user_model_preference().unwrap(), UserModelPreference::Mesh { revision: 3 });
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn model_preference_veto_preserves_pin_and_revision() {
+    use forge_store::UserModelPreference;
+    let base = temp_dir("model-preference-veto");
+    let mut session = session_in(
+        &base,
+        forge_types::PermissionMode::Default,
+        vec![cc(HookEvent::PreModelSwitch, "echo 'blocked by fixture' >&2; exit 2")],
+    );
+    session.remember_manual_model(Some("ollama::fixture-a".into())).unwrap();
+    assert!(session.request_model_switch(Some("ollama::fixture-b".into()), "picker").await.is_err());
+    assert_eq!(session.pinned_model().unwrap(), &["ollama::fixture-a".to_string()]);
+    assert_eq!(
+        session.store.user_model_preference().unwrap(),
+        UserModelPreference::Pinned { model: "ollama::fixture-a".into(), revision: 1 }
+    );
+    assert_eq!(session.store.session_pinned_model(session.session_id()).unwrap().as_deref(), Some("ollama::fixture-a"));
+}

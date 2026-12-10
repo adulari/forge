@@ -116,7 +116,11 @@ pub(crate) fn create_session_with_id(
             .map(|c| c.permission_mode)
             .unwrap_or_default(),
     };
-    store.ensure_session(&id, &cwd.display().to_string(), &format!("{mode:?}"))?;
+    store.create_assigned_session_with_preference(
+        &id,
+        &cwd.display().to_string(),
+        &format!("{mode:?}"),
+    )?;
     Ok(id)
 }
 

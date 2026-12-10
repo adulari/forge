@@ -880,7 +880,8 @@ mod tests {
         if home.is_empty() {
             return;
         }
-        let mut c = card("read_file", &format!(r#"{{"path":"{home}/notes.md"}}"#));
+        let args = serde_json::json!({"path": format!("{home}/notes.md")});
+        let mut c = card("read_file", &args.to_string());
         c.expanded = true;
         let joined = text(&card_lines(&c, 100)).join("\n");
         assert!(joined.contains("~/notes.md"), "{joined}");

@@ -289,12 +289,14 @@ impl Session {
     /// the same backends + live presenter so events keep flowing to the running TUI. Powers
     /// `/new` — no process restart, no Session move (it lives behind the loop's `Mutex`).
     pub fn reset_fresh(&mut self, cwd: &str) -> Result<(), CoreError> {
+        let preference = self.store.user_model_preference()?.pin();
         let workspace = WorkspaceContext::new(cwd)?;
         let id = self
             .store
             .create_session(&workspace.display(), format!("{:?}", self.mode).as_str())?;
         self.transition_workspace(workspace)?;
         self.id = id.clone();
+        self.apply_session_model(preference)?;
         self.frozen_cache_key = None;
         self.transcript.clear();
         self.seq = 0;
