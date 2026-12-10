@@ -39,10 +39,21 @@ const WAIT_FOR: &str = "\u{0}wait:";
 
 /// [`drive_pty`] with extra environment for the `forge` child (e.g. mock pacing).
 fn drive_pty_env(script: &[(&str, u64)], env: &[(&str, &str)]) -> (bool, String) {
+    drive_pty_sized(script, env, 24, true)
+}
+
+/// [`drive_pty_env`] with a chosen window height and viewport mode, for screens (the connect QR)
+/// that need the room: the inline viewport is a few rows tall whatever the window is.
+fn drive_pty_sized(
+    script: &[(&str, u64)],
+    env: &[(&str, &str)],
+    rows: u16,
+    inline: bool,
+) -> (bool, String) {
     let _serial = PTY_SERIAL.lock().unwrap_or_else(|p| p.into_inner());
     let pair = native_pty_system()
         .openpty(PtySize {
-            rows: 24,
+            rows,
             cols: 80,
             pixel_width: 0,
             pixel_height: 0,
@@ -97,7 +108,9 @@ fn drive_pty_env(script: &[(&str, u64)], env: &[(&str, &str)]) -> (bool, String)
     cmd.arg("--mock");
     // Inline viewport: drives the native-scrollback path so the PTY capture is deterministic
     // (the default full-screen mode renders on the alternate screen, which is harder to assert on).
-    cmd.arg("--inline");
+    if inline {
+        cmd.arg("--inline");
+    }
     cmd.cwd(&dir);
     // Isolate the store in the temp dir — the real store now lives in a per-user data dir, so
     // without this the e2e would read/write the developer's actual session+usage DB.
@@ -183,12 +196,16 @@ fn drive_pty_env(script: &[(&str, u64)], env: &[(&str, &str)]) -> (bool, String)
 #[test]
 #[ignore = "needs a DSR-answering pty; run locally with --ignored"]
 fn tui_autocheckpoints_then_undo_picker_rewinds_over_a_pty() {
-    // A real turn auto-checkpoints; /undo opens the rewind picker; Enter rewinds.
+    // A real turn auto-checkpoints; /undo opens the rewind picker; Enter on a message opens the
+    // restore menu (step two); Enter on its first row rewinds. Each step waits for what the TUI
+    // rendered, because a fixed sleep loses the race against the mock turn on a slow runner.
     let (clean, plain) = drive_pty(&[
-        // Debug/CI builds can take longer than one second to finish the first mock tool round-trip.
-        // Do not race the idle-only /undo command against the still-running turn.
-        ("say hi\r", 2500),
-        ("/undo\r", 800),
+        ("say hi\r", 0),
+        (&format!("{WAIT_FOR}workspace looks healthy"), 600),
+        ("/undo\r", 0),
+        (&format!("{WAIT_FOR}rewind to a message"), 300),
+        ("\r", 0),
+        (&format!("{WAIT_FOR}restore from"), 300),
         ("\r", 800),
         // Rewinding puts the rewound prompt back in the composer; clear it (Ctrl+U) so `/quit`
         // is the whole line. Idle Esc only arms the rewind picker; /quit is what exits.
@@ -198,7 +215,8 @@ fn tui_autocheckpoints_then_undo_picker_rewinds_over_a_pty() {
     assert!(clean, "clean exit, no panic: {plain}");
     assert!(!plain.to_lowercase().contains("panic"), "no panic: {plain}");
     assert!(
-        plain.contains("rewound to that point"),
+        plain.contains("rewound to that point")
+            || plain.contains("rewound the conversation to that point"),
         "auto-checkpoint → /undo picker → rewind worked end to end: {plain}"
     );
 }
@@ -513,14 +531,24 @@ fn tui_config_opens_wizard_fullscreen_and_returns_to_chat() {
 #[test]
 #[ignore = "needs a DSR-answering pty; run locally with --ignored"]
 fn tui_remote_control_toggles_and_shows_statusline_indicator() {
-    // /remote turns on the server: prints the connect URL + a QR code into scrollback and lights
-    // the `◉ remote` statusline indicator. Running /remote again turns it off. No model keys are
-    // needed (the server is pure UI infra), so this works under --mock.
-    let (clean, plain) = drive_pty(&[
-        ("/remote\r", 1200),
-        ("/remote\r", 600), // toggle off again
-        ("/quit\r", 600),
-    ]);
+    // /remote turns on the server: prints the connect URL into scrollback, opens the connect QR as
+    // a dismissable overlay (it owns the keys until Esc/Enter closes it) and lights the
+    // `◉ remote` statusline indicator. Running /remote again turns it off. No model keys are
+    // needed (the server is pure UI infra), so this works under --mock. The window is tall
+    // and full-screen because the overlay shows a message instead of a code that does not fit, and the
+    // inline viewport is too short for one.
+    let (clean, plain) = drive_pty_sized(
+        &[
+            ("/remote\r", 0),
+            (&format!("{WAIT_FOR}Esc close"), 300),
+            ("\x1b", 400),      // close the QR overlay
+            ("/remote\r", 600), // toggle off again
+            ("/quit\r", 600),
+        ],
+        &[],
+        40,
+        false,
+    );
     assert!(clean, "clean exit: {plain}");
     assert!(!plain.to_lowercase().contains("panic"), "no panic: {plain}");
     assert!(
@@ -532,8 +560,8 @@ fn tui_remote_control_toggles_and_shows_statusline_indicator() {
         "the connect URL was printed: {plain}"
     );
     assert!(
-        plain.contains("scan to connect") || plain.contains('█'),
-        "a QR code was rendered into scrollback: {plain}"
+        plain.contains("Remote control") && ['█', '▀', '▄'].iter().any(|c| plain.contains(*c)),
+        "the connect QR overlay was rendered: {plain}"
     );
     assert!(
         plain.contains("remote control off"),
