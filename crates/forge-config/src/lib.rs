@@ -1827,6 +1827,11 @@ pub fn builtin_deny_rules() -> Vec<PermissionRule> {
             v.extend(["**/.ssh/**", "/etc/**"]);
             v
         }),
+        deny("rename_symbol", &{
+            let mut v = secrets.to_vec();
+            v.extend(["**/.ssh/**", "/etc/**"]);
+            v
+        }),
         deny("apply_patch", &{
             let mut v = secrets.to_vec();
             v.extend(["**/.ssh/**", "/etc/**"]);

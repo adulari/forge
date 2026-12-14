@@ -100,7 +100,37 @@ nothing is inlined.
   checked against your `read_file` rules regardless.
 - Subagent children do not get the tool, and the CLI bridge does not register it.
 
+## `rename_symbol`
+
+A separate, deferred `Write` tool registered with `lsp` (same flag, same exclusions). Arguments are
+`path`, `line`, `symbol`, optional `occurrence` (resolved exactly as for `lsp`) and `new_name`.
+Forge calls `textDocument/prepareRename` when the server offers it (its refusal becomes the tool
+error), then `textDocument/rename`, and accepts a `WorkspaceEdit` as `changes` or `documentChanges`.
+
+It serves the same languages as `lsp` and starts servers through the same path: Python, and Rust,
+TypeScript and JavaScript (`.ts .tsx .mts .cts .js .jsx .mjs .cjs`) in a trusted project only
+(`forge trust`; an untrusted project starts no server). TypeScript runs with the same options as
+navigation (no syntax-only helper, a global `tsserver` fallback) and the first request to a new
+server gets the longer cold deadline. A rename must never be computed from a half-loaded index: on
+a newly started rust-analyzer Forge first waits until the server has reported the workspace loaded
+(as `lsp references` does) and otherwise answers "still indexing, try again" and writes nothing; an
+answer that arrives while the server is indexing is refused the same way.
+
+Everything is checked before the first byte is written. File create/rename/delete operations,
+overlapping edits, an edit to a file outside the workspace, an edit to a path the session's rules
+protect (`read_file` must be allowed and `edit_file` allowed without a prompt for it, so a path
+under an `ask` rule sends the model to `multi_edit`, which prompts), and a range whose current
+text is not the old name (the file is not what the server analysed) each refuse the whole rename and
+say which files. Otherwise the edits are applied in memory (UTF-16 columns, last range first) and
+the files are written together; if a write fails, the files already written are restored. The
+dispatcher snapshots every file for `/undo`, tracks them as changed and runs post-edit diagnostics
+on the first five (`Tool::write_targets`). A failed plan is not retried between the checkpoint and
+the write, so the files checkpointed are the files written. The next `lsp` call re-syncs changed files from disk.
+
+The result starts `renamed <old> -> <new>: <N> edits in <M> files`, then one line per file (40 max).
+Read-only temper denies the tool, Ask temper prompts; a single-file rename shows its diff first.
+
 ## Not in v0
 
-`rename_symbol`, Go, a Lattice fallback, prewarm, a prompt line, `[lsp]` nav knobs.
+Go, a Lattice fallback, prewarm, a prompt line, `[lsp]` nav knobs.
 Promote the tool to the always-advertised set with `mesh.lean_core_extra = ["lsp"]`.

@@ -566,6 +566,7 @@ fn initialize_request(
                 "definition": { "linkSupport": true },
                 "implementation": { "linkSupport": true },
                 "references": {},
+                "rename": { "prepareSupport": true },
                 "hover": { "contentFormat": ["plaintext", "markdown"] }
             },
             "general": { "positionEncodings": ["utf-16"] },
