@@ -3,10 +3,24 @@
 
 use crate::completion::{
     has_standalone_background_operator, strip_heredoc_bodies, strip_quoted_literals,
-    verification_family, VerificationFamily,
+    verification_family, VerificationFamily, VerificationLedger, VerificationObservation,
 };
 use regex::Regex;
 use std::sync::LazyLock;
+
+impl VerificationLedger {
+    /// A masked test run counts by the verdict in its own output.
+    pub(crate) fn observe_piped_test(&mut self, ok: bool, result: &str) -> bool {
+        let test = VerificationObservation::Check(VerificationFamily::Test);
+        match output_verdict(result) {
+            Some(false) => self.observe(test, false),
+            // `ok` still has to hold: a pass line in the output of a call that itself failed
+            // (killed, timed out) is not a pass.
+            Some(true) if ok => self.observe(test, true),
+            _ => false,
+        }
+    }
+}
 
 /// One test runner's summary lines: `(pass, fail)`, both multi-line patterns. A failure marker
 /// anywhere wins over a pass marker, so a mixed run is never read as green.

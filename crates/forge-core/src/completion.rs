@@ -124,14 +124,7 @@ impl VerificationLedger {
         result: &str,
     ) -> bool {
         if observation == VerificationObservation::PipedTest {
-            let test = VerificationObservation::Check(VerificationFamily::Test);
-            return match crate::completion_verdict::output_verdict(result) {
-                Some(false) => self.observe(test, false),
-                // `ok` still has to hold: a pass line in the output of a call that itself failed
-                // (killed, timed out) is not a pass.
-                Some(true) if ok => self.observe(test, true),
-                _ => false,
-            };
+            return self.observe_piped_test(ok, result);
         }
         let VerificationObservation::BatchCheck { family, at } = observation else {
             return self.observe(observation, ok);
