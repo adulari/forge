@@ -32,7 +32,7 @@ similar.workspace = true
 # used by forge-core's shell-command permission parsing).
 shell-words.workspace = true
 # Escape-sequence state machine for the IDE terminal.
-vtparse = "0.6"
+vtparse = "0.7"
 # Local clock times in the provider-outage lines (outage_text.rs), on every platform.
 jiff.workspace = true
 
