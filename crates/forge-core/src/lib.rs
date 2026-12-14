@@ -93,6 +93,7 @@ mod compaction_shape;
 mod compaction_summary;
 mod completeness;
 pub(crate) mod completion;
+mod completion_verdict;
 mod context_floor;
 pub mod context_pack;
 pub(crate) mod context_pipeline;
@@ -1142,6 +1143,7 @@ impl TaskScope {
                 | "append_file"
                 | "edit_file"
                 | "multi_edit"
+                | "rename_symbol"
                 | "delete_file"
                 | "move_file"
                 | "copy_file"
@@ -2582,7 +2584,7 @@ impl Session {
             specs.retain(|s| {
                 !matches!(
                     s.name.as_str(),
-                    "append_file" | "multi_edit" | forge_tools::PYTHON_TOOL
+                    "append_file" | "multi_edit" | "rename_symbol" | forge_tools::PYTHON_TOOL
                 )
             });
             for spec in specs.iter_mut().filter(|s| s.name == "shell") {
@@ -5404,6 +5406,8 @@ mod tests {
     mod droid_loop_tests;
     #[path = "hashline_edit.rs"]
     mod hashline_edit_tests;
+    #[path = "multi_file_write.rs"]
+    mod multi_file_write_tests;
 
     #[path = "goal_evaluator.rs"]
     mod goal_evaluator_tests;
@@ -8125,6 +8129,7 @@ mod tests {
             "write_file",
             "append_file",
             "multi_edit",
+            "rename_symbol",
             "notebook_edit",
             "move_file",
             "shell",
