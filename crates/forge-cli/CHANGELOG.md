@@ -31,6 +31,7 @@ All notable changes to Forge are documented here. The format follows
 ### Fixed
 - Forge builds on macOS again. The page-cache trim added for daemon start called `posix_fadvise`, which macOS does not have, so no macOS binary could be built. The trim now runs on Linux and Android only and does nothing elsewhere.
 - A git credential section whose URL contains `=` (a query string) no longer makes every push, pull and fetch through the daemon fail with "unable to parse command-line config"; that one helper is skipped.
+- `forge auth <provider>` run twice with two different keys no longer lists only the first key when the desktop Secret Service is the store. After every keyring write Forge now reads the value back; if the keyring did not return exactly what was written (a multi-line key list cut at the first newline) or refused the write, the stale keyring copy is deleted and the encrypted file holds the list, so a leftover one-key keyring entry can no longer shadow it (`crates/forge-config/src/secret_store.rs`).
 - Terminal `/import`: picks hidden by the search or agent filter are now counted in the header (`N selected (M hidden by filter)`) and still imported, matching the Import screen in the app.
 - `forge board` no longer keeps its first-seen and was-busy bookkeeping for sessions that left the fleet.
 - The session strip keeps the current session's slot fully visible on a narrow terminal: the window of slots slides with the width, and Alt+N follows the numbers drawn.
