@@ -160,7 +160,8 @@ impl Session {
             .map(|s| forge_mesh::parse_pin_set(&s))
             .filter(|set| !set.is_empty());
         let stored = next.as_ref().map(|set| set.join(","));
-        self.store.set_session_pinned_model(&self.id, stored.as_deref())?;
+        self.store
+            .set_session_pinned_model(&self.id, stored.as_deref())?;
         self.pinned_model = next;
         Ok(())
     }
@@ -174,7 +175,8 @@ impl Session {
             .map(|s| forge_mesh::parse_pin_set(&s))
             .filter(|set| !set.is_empty());
         let stored = next.as_ref().map(|set| set.join(","));
-        self.store.remember_user_model(&self.id, stored.as_deref())?;
+        self.store
+            .remember_user_model(&self.id, stored.as_deref())?;
         self.pinned_model = next;
         Ok(())
     }
