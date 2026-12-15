@@ -4,11 +4,12 @@
 //! keeps those pages as clean file cache, and a service's cgroup is charged for them, so a daemon
 //! holding 100 MB of heap showed a 2.2-2.9 GB "memory peak" on every start. The cache is
 //! reclaimable but it evicts other programs' pages first, so a scan that is read once should not
-//! leave it behind. [`ScanGuard`] drops the scanned files' clean pages while the scan runs.
+//! leave it behind. On Linux, [`ScanGuard`] drops the scanned files' clean pages while the scan
+//! runs. Other platforms retain normal OS cache behavior without affecting scan correctness.
 
 use std::path::{Path, PathBuf};
 
-#[cfg(unix)]
+#[cfg(target_os = "linux")]
 mod imp {
     use super::*;
     use std::sync::mpsc::{channel, RecvTimeoutError, Sender};
@@ -61,13 +62,11 @@ mod imp {
     }
 }
 
-#[cfg(not(unix))]
+#[cfg(not(target_os = "linux"))]
 mod imp {
     use super::*;
 
     pub struct ScanGuard;
-
-    pub fn drop_cached(_path: &Path) {}
 
     pub fn start(_paths: Vec<PathBuf>) -> ScanGuard {
         ScanGuard
@@ -76,16 +75,16 @@ mod imp {
 
 pub use imp::ScanGuard;
 
-/// Drop the clean cached pages of `db` and its `-wal` while the returned guard lives, and once more
-/// when it is dropped.
+/// On Linux, drop the clean cached pages of `db` and its `-wal` while the returned guard lives,
+/// and once more when it is dropped. Elsewhere this guard is a no-op.
 pub fn trim_while_scanning(db: &Path) -> ScanGuard {
     let mut wal = db.as_os_str().to_os_string();
     wal.push("-wal");
     imp::start(vec![db.to_path_buf(), PathBuf::from(wal)])
 }
 
-#[cfg(all(test, unix))]
-mod tests {
+#[cfg(all(test, target_os = "linux"))]
+mod linux_tests {
     use super::*;
     use std::io::Write;
 
@@ -146,6 +145,11 @@ mod tests {
             "{after} of {before} pages still cached"
         );
     }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
 
     #[test]
     fn guard_stops_promptly_and_tolerates_missing_files() {
@@ -153,5 +157,21 @@ mod tests {
         let started = std::time::Instant::now();
         drop(trim_while_scanning(&dir.path().join("absent.db")));
         assert!(started.elapsed() < std::time::Duration::from_secs(2));
+    }
+
+    #[test]
+    fn guard_preserves_database_and_wal_contents() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("scan.db");
+        let wal = dir.path().join("scan.db-wal");
+        std::fs::write(&db, b"database fixture").unwrap();
+        std::fs::write(&wal, b"wal fixture").unwrap();
+        {
+            let _guard = trim_while_scanning(&db);
+            assert_eq!(std::fs::read(&db).unwrap(), b"database fixture");
+            assert_eq!(std::fs::read(&wal).unwrap(), b"wal fixture");
+        }
+        assert_eq!(std::fs::read(&db).unwrap(), b"database fixture");
+        assert_eq!(std::fs::read(&wal).unwrap(), b"wal fixture");
     }
 }
