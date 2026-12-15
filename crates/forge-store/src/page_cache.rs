@@ -155,7 +155,9 @@ mod tests {
     fn guard_stops_promptly_and_tolerates_missing_files() {
         let dir = tempfile::tempdir().unwrap();
         let started = std::time::Instant::now();
-        drop(trim_while_scanning(&dir.path().join("absent.db")));
+        {
+            let _guard = trim_while_scanning(&dir.path().join("absent.db"));
+        }
         assert!(started.elapsed() < std::time::Duration::from_secs(2));
     }
 
