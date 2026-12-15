@@ -27,7 +27,11 @@ fn pin_or_stored(
         return Ok(model);
     }
     let preference = store.user_model_preference()?;
-    tracing::debug!(origin = "user_preference_or_default", ?preference, "initial model selection");
+    tracing::debug!(
+        origin = "user_preference_or_default",
+        ?preference,
+        "initial model selection"
+    );
     Ok(preference.pin())
 }
 
@@ -790,15 +794,22 @@ mod tests {
             .unwrap();
         let prefix = &id[..8];
         assert_eq!(
-            pin_or_stored(&store, None, Some(prefix)).unwrap().as_deref(),
+            pin_or_stored(&store, None, Some(prefix))
+                .unwrap()
+                .as_deref(),
             Some("claude-cli::claude-opus-5-5")
         );
         assert_eq!(
-            pin_or_stored(&store, Some("claude-cli::haiku".into()), Some(prefix)).unwrap().as_deref(),
+            pin_or_stored(&store, Some("claude-cli::haiku".into()), Some(prefix))
+                .unwrap()
+                .as_deref(),
             Some("claude-cli::haiku"),
             "--model wins"
         );
-        assert_eq!(pin_or_stored(&store, None, Some(&other[..8])).unwrap(), None);
+        assert_eq!(
+            pin_or_stored(&store, None, Some(&other[..8])).unwrap(),
+            None
+        );
         assert_eq!(pin_or_stored(&store, None, None).unwrap(), None);
     }
 
@@ -814,16 +825,40 @@ mod tests {
         );
         let assigned = "550e8400-e29b-41d4-a716-446655440000";
         super::super::print_run::create_session_with_id(
-            &store, assigned, Some(forge_types::PermissionMode::Plan),
-        ).unwrap();
-        store.remember_user_model(&mesh, Some("fixture::b")).unwrap();
-        assert_eq!(pin_or_stored(&store, None, Some(assigned)).unwrap().as_deref(), Some("fixture::a"));
-        assert_eq!(pin_or_stored(&store, None, None).unwrap().as_deref(), Some("fixture::b"));
-        assert_eq!(pin_or_stored(&store, Some("fixture::c".into()), None).unwrap().as_deref(), Some("fixture::c"));
-        assert_eq!(pin_or_stored(&store, None, None).unwrap().as_deref(), Some("fixture::b"));
+            &store,
+            assigned,
+            Some(forge_types::PermissionMode::Plan),
+        )
+        .unwrap();
+        store
+            .remember_user_model(&mesh, Some("fixture::b"))
+            .unwrap();
+        assert_eq!(
+            pin_or_stored(&store, None, Some(assigned))
+                .unwrap()
+                .as_deref(),
+            Some("fixture::a")
+        );
+        assert_eq!(
+            pin_or_stored(&store, None, None).unwrap().as_deref(),
+            Some("fixture::b")
+        );
+        assert_eq!(
+            pin_or_stored(&store, Some("fixture::c".into()), None)
+                .unwrap()
+                .as_deref(),
+            Some("fixture::c")
+        );
+        assert_eq!(
+            pin_or_stored(&store, None, None).unwrap().as_deref(),
+            Some("fixture::b")
+        );
         store.remember_user_model(&mesh, None).unwrap();
         assert_eq!(pin_or_stored(&store, None, None).unwrap(), None);
-        assert_eq!(pin_or_stored(&store, None, Some(&a)).unwrap().as_deref(), Some("fixture::a"));
+        assert_eq!(
+            pin_or_stored(&store, None, Some(&a)).unwrap().as_deref(),
+            Some("fixture::a")
+        );
         assert_eq!(pin_or_stored(&store, None, Some(&mesh)).unwrap(), None);
     }
 
