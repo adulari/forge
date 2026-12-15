@@ -4,12 +4,15 @@
 //! keeps those pages as clean file cache, and a service's cgroup is charged for them, so a daemon
 //! holding 100 MB of heap showed a 2.2-2.9 GB "memory peak" on every start. The cache is
 //! reclaimable but it evicts other programs' pages first, so a scan that is read once should not
-//! leave it behind. On Linux, [`ScanGuard`] drops the scanned files' clean pages while the scan
-//! runs. Other platforms retain normal OS cache behavior without affecting scan correctness.
+//! leave it behind. [`ScanGuard`] drops the scanned files' clean pages while the scan runs.
+//!
+//! Linux and Android only. `posix_fadvise` does not exist on macOS, which has no call that drops
+//! pages another descriptor read, and the cgroup charge this avoids is a Linux service concern.
+//! Everywhere else the guard does nothing.
 
 use std::path::{Path, PathBuf};
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "android"))]
 mod imp {
     use super::*;
     use std::sync::mpsc::{channel, RecvTimeoutError, Sender};
@@ -62,7 +65,7 @@ mod imp {
     }
 }
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(any(target_os = "linux", target_os = "android")))]
 mod imp {
     use super::*;
 
@@ -75,19 +78,19 @@ mod imp {
 
 pub use imp::ScanGuard;
 
-/// On Linux, drop the clean cached pages of `db` and its `-wal` while the returned guard lives,
-/// and once more when it is dropped. Elsewhere this guard is a no-op.
+/// Drop the clean cached pages of `db` and its `-wal` while the returned guard lives, and once more
+/// when it is dropped.
 pub fn trim_while_scanning(db: &Path) -> ScanGuard {
     let mut wal = db.as_os_str().to_os_string();
     wal.push("-wal");
     imp::start(vec![db.to_path_buf(), PathBuf::from(wal)])
 }
 
-#[cfg(all(test, target_os = "linux"))]
-mod linux_tests {
+#[cfg(test)]
+mod tests {
     use super::*;
-    use std::io::Write;
 
+    #[cfg(target_os = "linux")]
     fn resident_pages(path: &Path) -> usize {
         use std::os::fd::AsRawFd;
         let file = std::fs::File::open(path).unwrap();
@@ -111,6 +114,7 @@ mod linux_tests {
         }
     }
 
+    #[cfg(target_os = "linux")]
     fn on_tmpfs(path: &Path) -> bool {
         use std::os::unix::ffi::OsStrExt;
         let c = std::ffi::CString::new(path.as_os_str().as_bytes()).unwrap();
@@ -121,8 +125,10 @@ mod linux_tests {
         }
     }
 
+    #[cfg(target_os = "linux")]
     #[test]
     fn scanned_file_does_not_stay_in_the_page_cache() {
+        use std::io::Write;
         let dir = tempfile::tempdir_in(env!("CARGO_MANIFEST_DIR")).unwrap();
         let db = dir.path().join("scan.db");
         let mut file = std::fs::File::create(&db).unwrap();
@@ -145,11 +151,6 @@ mod linux_tests {
             "{after} of {before} pages still cached"
         );
     }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
 
     #[test]
     fn guard_stops_promptly_and_tolerates_missing_files() {

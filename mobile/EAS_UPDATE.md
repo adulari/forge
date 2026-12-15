@@ -95,6 +95,8 @@ the important two-push failure case: a native change is skipped, then a later so
 otherwise publish the combined current bundle to the old binary. Manual and release-triggered
 dispatches use the same baseline and cannot bypass it. An incompatible range fails the OTA workflow
 instead of returning a green skipped run, so the reconciler cannot confuse refusal with publication.
+The publish job runs on Node 20 (`actions/setup-node` v7.2.0, pinned by commit), the same major
+the mobile CI jobs use, so `npm ci` reads the lockfile exactly as it was checked.
 
 When the native guard refuses, open the failed workflow's **Summary**. It records the exact
 `IOS_OTA_COMPATIBLE_BASE_SHA` and `IOS_OTA_RUNTIME_VERSION` values that were in force, the `BASE..HEAD`
