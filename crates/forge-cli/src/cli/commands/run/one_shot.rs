@@ -146,8 +146,14 @@ pub(crate) async fn run(req: RunRequest) -> Result<()> {
     // honour (`local_only`), and for `--resume`/`--continue`, whose session lives here.
     // Publishing a fresh CLI invocation must carry the same user preference as a
     // local invocation. Never alter a historical pin or turn an override into a preference.
-    let fleet_pin = if !mock && !local_only && !output_format.is_machine()
-        && resume.is_none() && pin.is_none() && !print && !carries_skill && usage_json.is_none()
+    let fleet_pin = if !mock
+        && !local_only
+        && !output_format.is_machine()
+        && resume.is_none()
+        && pin.is_none()
+        && !print
+        && !carries_skill
+        && usage_json.is_none()
     {
         open_store()?.user_model_preference()?.pin()
     } else {
