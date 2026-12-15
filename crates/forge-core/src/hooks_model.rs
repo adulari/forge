@@ -80,7 +80,8 @@ impl Session {
         if matches!(source, "command" | "picker") {
             if let Err(error) = self.remember_manual_model(to) {
                 let message = format!("model selection not saved: {error}");
-                self.presenter.emit(PresenterEvent::Warning(message.clone()));
+                self.presenter
+                    .emit(PresenterEvent::Warning(message.clone()));
                 return Err(message);
             }
         } else {
