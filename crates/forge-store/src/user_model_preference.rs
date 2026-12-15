@@ -19,11 +19,14 @@ impl UserModelPreference {
 
 impl Store {
     pub fn user_model_preference(&self) -> Result<UserModelPreference> {
-        let row: Option<(Option<String>, i64)> = self.lock()?.query_row(
-            "SELECT model, revision FROM user_model_preference WHERE singleton = 1",
-            [],
-            |r| Ok((r.get(0)?, r.get(1)?)),
-        ).optional()?;
+        let row: Option<(Option<String>, i64)> = self
+            .lock()?
+            .query_row(
+                "SELECT model, revision FROM user_model_preference WHERE singleton = 1",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?;
         Ok(match row {
             None => UserModelPreference::Unset,
             Some((None, revision)) => UserModelPreference::Mesh { revision },
@@ -85,15 +88,30 @@ mod tests {
         let store = Store::open_in_memory().unwrap();
         let a = store.create_session("/fixture/a", "default").unwrap();
         let b = store.create_session("/fixture/b", "default").unwrap();
-        assert_eq!(store.user_model_preference().unwrap(), UserModelPreference::Unset);
+        assert_eq!(
+            store.user_model_preference().unwrap(),
+            UserModelPreference::Unset
+        );
         store.remember_user_model(&a, Some("fixture::a")).unwrap();
-        store.set_session_pinned_model(&b, Some("fixture::automatic")).unwrap();
-        assert_eq!(store.user_model_preference().unwrap(), UserModelPreference::Pinned {
-            model: "fixture::a".into(), revision: 1,
-        });
+        store
+            .set_session_pinned_model(&b, Some("fixture::automatic"))
+            .unwrap();
+        assert_eq!(
+            store.user_model_preference().unwrap(),
+            UserModelPreference::Pinned {
+                model: "fixture::a".into(),
+                revision: 1,
+            }
+        );
         store.remember_user_model(&b, None).unwrap();
-        assert_eq!(store.user_model_preference().unwrap(), UserModelPreference::Mesh { revision: 2 });
-        assert_eq!(store.session_pinned_model(&a).unwrap().as_deref(), Some("fixture::a"));
+        assert_eq!(
+            store.user_model_preference().unwrap(),
+            UserModelPreference::Mesh { revision: 2 }
+        );
+        assert_eq!(
+            store.session_pinned_model(&a).unwrap().as_deref(),
+            Some("fixture::a")
+        );
     }
 
     #[test]
@@ -101,20 +119,39 @@ mod tests {
         let store = Store::open_in_memory().unwrap();
         let a = store.create_session("/fixture/a", "default").unwrap();
         let child = store.create_session("/fixture/child", "default").unwrap();
-        store.lock().unwrap().execute(
-            "UPDATE session SET parent_session_id = ?2 WHERE id = ?1",
-            rusqlite::params![child, a],
-        ).unwrap();
+        store
+            .lock()
+            .unwrap()
+            .execute(
+                "UPDATE session SET parent_session_id = ?2 WHERE id = ?1",
+                rusqlite::params![child, a],
+            )
+            .unwrap();
         store.remember_user_model(&a, Some("fixture::a")).unwrap();
-        store.remember_user_model(&child, Some("fixture::child")).unwrap();
-        store.create_assigned_session_with_preference("assigned", "/fixture/b", "Plan").unwrap();
+        store
+            .remember_user_model(&child, Some("fixture::child"))
+            .unwrap();
+        store
+            .create_assigned_session_with_preference("assigned", "/fixture/b", "Plan")
+            .unwrap();
         store.remember_user_model(&a, Some("fixture::b")).unwrap();
-        assert_eq!(store.session_pinned_model("assigned").unwrap().as_deref(), Some("fixture::a"));
-        assert!(store.create_assigned_session_with_preference("assigned", "/fixture/c", "Plan").is_err());
-        assert!(store.remember_user_model("missing", Some("fixture::bad")).is_err());
-        assert_eq!(store.user_model_preference().unwrap(), UserModelPreference::Pinned {
-            model: "fixture::b".into(), revision: 2,
-        });
+        assert_eq!(
+            store.session_pinned_model("assigned").unwrap().as_deref(),
+            Some("fixture::a")
+        );
+        assert!(store
+            .create_assigned_session_with_preference("assigned", "/fixture/c", "Plan")
+            .is_err());
+        assert!(store
+            .remember_user_model("missing", Some("fixture::bad"))
+            .is_err());
+        assert_eq!(
+            store.user_model_preference().unwrap(),
+            UserModelPreference::Pinned {
+                model: "fixture::b".into(),
+                revision: 2,
+            }
+        );
     }
 
     #[test]
@@ -124,10 +161,21 @@ mod tests {
         {
             let store = Store::open(&path).unwrap();
             let a = store.create_session("/fixture", "default").unwrap();
-            store.remember_user_model(&a, Some("fixture::a,fixture::b")).unwrap();
+            store
+                .remember_user_model(&a, Some("fixture::a,fixture::b"))
+                .unwrap();
         }
         let store = Store::open(&path).unwrap();
-        assert_eq!(store.user_model_preference().unwrap().pin().as_deref(), Some("fixture::a,fixture::b"));
-        assert_eq!(Store::open_in_memory().unwrap().user_model_preference().unwrap(), UserModelPreference::Unset);
+        assert_eq!(
+            store.user_model_preference().unwrap().pin().as_deref(),
+            Some("fixture::a,fixture::b")
+        );
+        assert_eq!(
+            Store::open_in_memory()
+                .unwrap()
+                .user_model_preference()
+                .unwrap(),
+            UserModelPreference::Unset
+        );
     }
 }
