@@ -840,8 +840,9 @@ mod tests {
         let replay = dir.join("replay");
         let log = dir.join("log");
         std::fs::write(&replay, bytes).unwrap();
+        // Keep the reader in the foreground: POSIX shells may give background jobs /dev/null.
         let script = format!(
-            "cat {}; cat <&0 >{} & exec sleep 30",
+            "cat {}; exec cat >{}",
             replay.display(),
             log.display()
         );
