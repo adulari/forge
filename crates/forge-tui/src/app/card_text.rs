@@ -15,7 +15,11 @@ pub(crate) fn display_path(path: &str, cwd: Option<&str>) -> String {
         if let Ok(rest) = std::path::Path::new(path).strip_prefix(cwd) {
             let rest = rest.to_string_lossy();
             if !rest.is_empty() {
-                return rest.into_owned();
+                return if cfg!(windows) {
+                    rest.replace('\\', "/")
+                } else {
+                    rest.into_owned()
+                };
             }
         }
     }
@@ -25,41 +29,69 @@ pub(crate) fn display_path(path: &str, cwd: Option<&str>) -> String {
 /// Replace the home directory with `~` so a path row reads as a path, not as a margin-eating
 /// absolute prefix repeated on every call.
 pub(crate) fn shorten(path: &str) -> String {
-    match std::env::var("HOME") {
-        Ok(home) if !home.is_empty() && path.starts_with(&home) => {
-            format!("~{}", &path[home.len()..])
-        }
-        _ => path.to_string(),
-    }
+    home_dir().map_or_else(|| path.to_string(), |home| fold_home(path, &home))
 }
 
 /// Every home-directory path in `text` (a shell command, a log line) with the home folded to
 /// `~`: `cd /home/u/wt && ls /home/u` reads `cd ~/wt && ls ~`. A longer name that merely starts
 /// with the home (`/home/user2`) is left alone.
 pub(crate) fn shorten_in(text: &str) -> String {
-    match std::env::var("HOME") {
-        Ok(home) if home.len() > 1 => fold_home(text, home.trim_end_matches('/')),
-        _ => text.to_string(),
-    }
+    home_dir().map_or_else(|| text.to_string(), |home| fold_home(text, &home))
+}
+
+fn home_dir() -> Option<String> {
+    std::env::var("HOME")
+        .ok()
+        .filter(|home| !home.is_empty())
+        .or_else(|| {
+            if cfg!(windows) {
+                std::env::var("USERPROFILE")
+                    .ok()
+                    .filter(|home| !home.is_empty())
+            } else {
+                None
+            }
+        })
+        .map(|home| home.trim_end_matches(['/', '\\']).to_string())
+        .filter(|home| home.len() > 1)
 }
 
 fn fold_home(text: &str, home: &str) -> String {
+    fold_home_for_platform(text, home, cfg!(windows))
+}
+
+fn fold_home_for_platform(text: &str, home: &str, windows: bool) -> String {
     let mut out = String::with_capacity(text.len());
     let mut rest = text;
-    while let Some(at) = rest.find(home) {
-        let after = &rest[at + home.len()..];
-        let before = rest[..at].chars().next_back();
-        let starts =
-            before.is_none_or(|c| !(c.is_alphanumeric() || matches!(c, '_' | '-' | '.' | '/')));
-        let ends = after
+    let mut before: Option<char> = None;
+    while !rest.is_empty() {
+        let starts = before
+            .is_none_or(|c| !(c.is_alphanumeric() || matches!(c, '_' | '-' | '.' | '/' | '\\')));
+        let mut chars = rest.char_indices();
+        let matches = home.chars().all(|expected| {
+            chars.next().is_some_and(|(_, actual)| {
+                actual == expected
+                    || (windows
+                        && ((matches!(actual, '/' | '\\') && matches!(expected, '/' | '\\'))
+                            || actual.to_lowercase().eq(expected.to_lowercase())))
+            })
+        });
+        let end = chars.next().map_or(rest.len(), |(at, _)| at);
+        let ends = rest[end..]
             .chars()
             .next()
             .is_none_or(|c| !(c.is_alphanumeric() || matches!(c, '_' | '-' | '.')));
-        out.push_str(&rest[..at]);
-        out.push_str(if starts && ends { "~" } else { home });
-        rest = after;
+        if matches && starts && ends {
+            out.push('~');
+            before = rest[..end].chars().next_back();
+            rest = &rest[end..];
+        } else {
+            let ch = rest.chars().next().unwrap();
+            out.push(ch);
+            before = Some(ch);
+            rest = &rest[ch.len_utf8()..];
+        }
     }
-    out.push_str(rest);
     out
 }
 
@@ -169,6 +201,43 @@ mod tests {
     use super::*;
 
     #[test]
+    fn windows_home_matches_case_and_separator_variants_at_component_boundaries() {
+        let home = r"C:\Users\Demo";
+        assert_eq!(
+            fold_home_for_platform(
+                r#"cd c:/users/DEMO/work && echo "C:\USERS/demo"; C:/Users/Demo\file"#,
+                home,
+                true,
+            ),
+            r#"cd ~/work && echo "~"; ~\file"#
+        );
+        assert_eq!(
+            fold_home_for_platform(
+                r"C:\Users\Demo2 C:\Users\Demo-old C:\Users\Demo.txt D:\C:\Users\Demo xC:\Users\Demo",
+                home,
+                true,
+            ),
+            r"C:\Users\Demo2 C:\Users\Demo-old C:\Users\Demo.txt D:\C:\Users\Demo xC:\Users\Demo"
+        );
+        assert_eq!(
+            fold_home_for_platform("c:/users/démo/x", r"C:\USERS\DÉMO", true),
+            "~/x"
+        );
+    }
+
+    #[test]
+    fn unix_home_matching_remains_case_and_separator_sensitive() {
+        assert_eq!(
+            fold_home_for_platform(
+                r"/home/User/a /HOME/User/a \home\User\a",
+                "/home/User",
+                false
+            ),
+            r"~/a /HOME/User/a \home\User\a"
+        );
+    }
+
+    #[test]
     fn home_paths_fold_to_a_tilde_wherever_they_sit_in_a_command() {
         assert_eq!(
             fold_home(
@@ -182,5 +251,17 @@ mod tests {
             "ls /home/u2/x /x/home/u"
         );
         assert_eq!(fold_home("echo \"/home/u/a\"", "/home/u"), "echo \"~/a\"");
+        assert_eq!(
+            fold_home(r"cd C:\Users\demo\work", r"C:\Users\demo"),
+            r"cd ~\work"
+        );
+        assert_eq!(
+            fold_home(r"C:\Users\demo2\work", r"C:\Users\demo"),
+            r"C:\Users\demo2\work"
+        );
+        assert_eq!(
+            fold_home(r"D:\C:\Users\demo\work", r"C:\Users\demo"),
+            r"D:\C:\Users\demo\work"
+        );
     }
 }

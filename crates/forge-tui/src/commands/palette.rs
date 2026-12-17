@@ -251,6 +251,53 @@ fn command_category_rank(category: &str) -> usize {
     }
 }
 
+// ADAPTIVE_SKILL_PICKER_V2: selection remains logical; offset is in physical lines.
+#[derive(Debug, Clone, Default)]
+pub struct SkillScroll {
+    state: std::cell::Cell<(usize, u64, usize, usize, usize)>,
+}
+impl SkillScroll {
+    pub(crate) fn viewport(
+        &self,
+        selected: usize,
+        label: &str,
+        height: usize,
+        cap: usize,
+    ) -> usize {
+        use std::hash::{Hash, Hasher};
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        label.hash(&mut hasher);
+        let key = hasher.finish();
+        let (prev, old_key, offset, _, _) = self.state.get();
+        let offset = if prev == selected && key == old_key {
+            offset.min(height.saturating_sub(cap))
+        } else {
+            0
+        };
+        self.state.set((selected, key, offset, height, cap));
+        offset
+    }
+    fn page(&self, selected: usize, down: bool) -> bool {
+        let (previous, key, offset, height, cap) = self.state.get();
+        if previous != selected || cap == 0 || height <= cap {
+            return false;
+        }
+        let next = if down {
+            offset.saturating_add(cap).min(height - cap)
+        } else {
+            offset.saturating_sub(cap)
+        };
+        if next == offset {
+            return false;
+        }
+        self.state.set((selected, key, next, height, cap));
+        true
+    }
+    fn reset(&self) {
+        self.state.set((0, 0, 0, 0, 0));
+    }
+}
+
 /// Interaction state for the global searchable command center. Command execution remains routed
 /// through the existing slash-command parser and CLI dispatch layer.
 #[derive(Debug, Clone, Default)]
@@ -260,6 +307,7 @@ pub struct CommandCenter {
     pub selected: usize,
     /// Active group tab (index into [`COMMAND_GROUPS`]); 0 shows everything.
     pub group: usize,
+    pub skill_scroll: SkillScroll,
 }
 
 /// The command center's group tabs. `Tab` cycles them; `All` shows every entry.
@@ -281,6 +329,7 @@ fn category_group(category: &str) -> usize {
 
 impl CommandCenter {
     pub fn open(&mut self) {
+        self.skill_scroll.reset();
         self.open = true;
         self.query.clear();
         self.selected = 0;
@@ -288,6 +337,7 @@ impl CommandCenter {
     }
 
     pub fn close(&mut self) {
+        self.skill_scroll.reset();
         self.open = false;
         self.query.clear();
         self.selected = 0;
@@ -296,6 +346,7 @@ impl CommandCenter {
 
     /// Move to the next group tab (wrapping) and restart the selection.
     pub fn cycle_group(&mut self) {
+        self.skill_scroll.reset();
         self.group = (self.group + 1) % COMMAND_GROUPS.len();
         self.selected = 0;
     }
@@ -352,21 +403,31 @@ impl CommandCenter {
     }
 
     pub fn move_up(&mut self) {
+        self.skill_scroll.reset();
         self.selected = self.selected.saturating_sub(1);
     }
 
     /// Jump `rows` up (PgUp), or to the first entry (`None`, Home).
     pub fn jump_up(&mut self, rows: Option<usize>) {
+        if rows.is_some() && self.skill_scroll.page(self.selected, false) {
+            return;
+        }
+        self.skill_scroll.reset();
         self.selected = rows.map_or(0, |n| self.selected.saturating_sub(n));
     }
 
     /// Jump `rows` down (PgDn), or to the last entry (`None`, End).
     pub fn jump_down(&mut self, rows: Option<usize>, extra: &[PaletteEntry]) {
+        if rows.is_some() && self.skill_scroll.page(self.selected, true) {
+            return;
+        }
+        self.skill_scroll.reset();
         let last = self.matches(extra).len().saturating_sub(1);
         self.selected = rows.map_or(last, |n| (self.selected + n).min(last));
     }
 
     pub fn move_down(&mut self, extra: &[PaletteEntry]) {
+        self.skill_scroll.reset();
         let count = self.matches(extra).len();
         if count > 0 {
             self.selected = (self.selected + 1).min(count - 1);
@@ -374,6 +435,7 @@ impl CommandCenter {
     }
 
     pub fn clamp(&mut self, extra: &[PaletteEntry]) {
+        self.skill_scroll.reset();
         let count = self.matches(extra).len();
         if count == 0 {
             self.selected = 0;
@@ -402,10 +464,12 @@ pub struct Palette {
     pub extra: Vec<PaletteEntry>,
     /// Command names run most recently, newest first. Listed first on an empty query.
     pub recents: Vec<String>,
+    pub skill_scroll: SkillScroll,
 }
 
 impl Palette {
     pub fn open_with(&mut self, query: &str) {
+        self.skill_scroll.reset();
         self.open = true;
         self.query = query.to_string();
         self.selected = 0;
@@ -413,6 +477,7 @@ impl Palette {
     }
 
     pub fn close(&mut self) {
+        self.skill_scroll.reset();
         self.open = false;
         self.query.clear();
         self.selected = 0;
@@ -463,21 +528,31 @@ impl Palette {
     }
 
     pub fn move_up(&mut self) {
+        self.skill_scroll.reset();
         self.selected = self.selected.saturating_sub(1);
     }
 
     /// Jump `rows` up (PgUp).
     pub fn page_up(&mut self, rows: usize) {
+        if self.skill_scroll.page(self.selected, false) {
+            return;
+        }
+        self.skill_scroll.reset();
         self.selected = self.selected.saturating_sub(rows);
     }
 
     /// Jump `rows` down (PgDn).
     pub fn page_down(&mut self, rows: usize) {
+        if self.skill_scroll.page(self.selected, true) {
+            return;
+        }
+        self.skill_scroll.reset();
         let last = self.matches().len().saturating_sub(1);
         self.selected = (self.selected + rows).min(last);
     }
 
     pub fn move_down(&mut self) {
+        self.skill_scroll.reset();
         let n = self.matches().len();
         if n > 0 {
             self.selected = (self.selected + 1).min(n - 1);
@@ -486,6 +561,7 @@ impl Palette {
 
     /// Clamp the selection after the list shrinks (query got more specific).
     pub fn clamp(&mut self) {
+        self.skill_scroll.reset();
         let n = self.matches().len();
         if n == 0 {
             self.selected = 0;
@@ -563,4 +639,36 @@ pub fn arg_values(name: &str) -> Vec<&'static str> {
         .map(|v| v.trim())
         .filter(|v| !v.is_empty())
         .collect()
+}
+
+#[cfg(test)]
+mod adaptive_skill_scroll_tests {
+    use super::*;
+    #[test]
+    fn pages_visit_all_lines_then_restore_normal_navigation() {
+        let mut p = Palette::default();
+        p.open_with("");
+        assert_eq!(p.skill_scroll.viewport(0, "long-skill", 11, 4), 0);
+        p.page_down(4);
+        assert_eq!(p.selected, 0);
+        assert_eq!(p.skill_scroll.viewport(0, "long-skill", 11, 4), 4);
+        p.page_down(4);
+        assert_eq!(p.skill_scroll.viewport(0, "long-skill", 11, 4), 7);
+        p.page_up(4);
+        assert_eq!(p.skill_scroll.viewport(0, "long-skill", 11, 4), 3);
+        assert_eq!(p.skill_scroll.viewport(0, "different-skill", 11, 4), 0);
+        p.move_down();
+        assert_eq!(p.selected, 1);
+    }
+    #[test]
+    fn center_keeps_selection_during_physical_scroll() {
+        let mut c = CommandCenter::default();
+        c.open();
+        c.skill_scroll.viewport(0, "long-skill", 10, 3);
+        c.jump_down(Some(3), &[]);
+        assert_eq!(c.selected, 0);
+        assert_eq!(c.skill_scroll.viewport(0, "long-skill", 10, 3), 3);
+        c.cycle_group();
+        assert_eq!(c.skill_scroll.viewport(0, "long-skill", 10, 3), 0);
+    }
 }

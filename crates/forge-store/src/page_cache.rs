@@ -156,7 +156,25 @@ mod tests {
     fn guard_stops_promptly_and_tolerates_missing_files() {
         let dir = tempfile::tempdir().unwrap();
         let started = std::time::Instant::now();
-        drop(trim_while_scanning(&dir.path().join("absent.db")));
+        {
+            let _guard = trim_while_scanning(&dir.path().join("absent.db"));
+        }
         assert!(started.elapsed() < std::time::Duration::from_secs(2));
+    }
+
+    #[test]
+    fn guard_preserves_database_and_wal_contents() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("scan.db");
+        let wal = dir.path().join("scan.db-wal");
+        std::fs::write(&db, b"database fixture").unwrap();
+        std::fs::write(&wal, b"wal fixture").unwrap();
+        {
+            let _guard = trim_while_scanning(&db);
+            assert_eq!(std::fs::read(&db).unwrap(), b"database fixture");
+            assert_eq!(std::fs::read(&wal).unwrap(), b"wal fixture");
+        }
+        assert_eq!(std::fs::read(&db).unwrap(), b"database fixture");
+        assert_eq!(std::fs::read(&wal).unwrap(), b"wal fixture");
     }
 }
