@@ -986,13 +986,20 @@ mod tests {
         #[cfg(target_os = "linux")]
         #[tokio::test]
         async fn output_survives_a_detached_process_holding_the_pipe() {
-            let out = run_command(
-                "echo 'tests: 3 passed'; setsid sleep 8 & echo done",
-                ".",
-                30,
-                &no_sandbox(),
-            )
-            .await;
+            let dir = tempfile::tempdir().unwrap();
+            // Signal only after setsid has completed. Otherwise the foreground
+            // command can exit and kill the child before it has left the group.
+            let command = concat!(
+                "echo 'tests: 3 passed'; ",
+                "setsid sh -c ': > detached.ready; exec sleep 8' & ",
+                "for attempt in $(seq 1 250); do ",
+                "[ -f detached.ready ] && break; sleep 0.02; done; ",
+                "test -f detached.ready || exit 1; echo done"
+            );
+            let cwd = dir.path().to_str().unwrap();
+            let out = run_command(command, cwd, 30, &no_sandbox()).await;
+            assert!(dir.path().join("detached.ready").is_file(), "{out}");
+            assert!(out.contains("exit 0"), "{out}");
             assert!(out.contains("tests: 3 passed"), "{out}");
             assert!(out.contains("output pipe still open"), "{out}");
         }
