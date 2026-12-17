@@ -185,6 +185,8 @@ pub enum CommandAction {
     Ship,
     /// Open the control-tools menu: which tools agents may use to drive the app, and what they did.
     Control,
+    /// Open the access menu (`/access`): provider/model on-off and per-key removal.
+    Access,
     /// Open the turn endings overlay (`/turns`).
     Turns,
     /// Open the goal contract table (`/contract`).
@@ -433,6 +435,7 @@ pub use category::command_category;
 pub use crate::picker::{Picker, PickerKind, PickerRow};
 #[path = "commands/palette.rs"]
 mod palette;
+pub use palette::SkillScroll;
 pub use palette::{
     arg_values, command_action, filter_commands, AtPathPicker, CommandCenter, Palette,
     PaletteEntry, COMMAND_GROUPS,
@@ -577,6 +580,7 @@ pub fn parse_command(line: &str) -> CommandAction {
         "ship" => CommandAction::Ship,
         "host" | "hosts" => CommandAction::Host(arg.trim().to_string()),
         "control" => CommandAction::Control,
+        "access" => CommandAction::Access,
         "clis" | "agent-clis" => CommandAction::AgentClis,
         "strip" => CommandAction::Strip(arg),
         "sidebar" => CommandAction::Sidebar(arg),
@@ -1046,6 +1050,30 @@ mod tests {
             CommandAction::Remember("tabs not spaces".into())
         );
         assert_eq!(parse_command("/memories"), CommandAction::Memories);
+    }
+
+    #[test]
+    fn loop_with_a_leading_interval_is_a_heartbeat() {
+        assert_eq!(
+            parse_command("/loop 5m check the deploy"),
+            CommandAction::Heartbeat(HeartbeatAction::Every {
+                interval: "5m".into(),
+                prompt: "check the deploy".into()
+            })
+        );
+        assert_eq!(
+            parse_command("/loop 1h   watch CI"),
+            CommandAction::Heartbeat(HeartbeatAction::Every {
+                interval: "1h".into(),
+                prompt: "watch CI".into()
+            })
+        );
+        for plain in ["/loop 5m", "/loop 5 apples", "/loop 5x go", "/loop m5 go"] {
+            assert!(
+                matches!(parse_command(plain), CommandAction::Loop { .. }),
+                "{plain}"
+            );
+        }
     }
 
     #[test]
@@ -1623,7 +1651,7 @@ mod tests {
     fn picker_stays_fast_with_thousands_of_rows() {
         let mut p = Picker::default();
         p.open_with(PickerKind::Checkpoints, "rewind", numbered_rows(20_000));
-        let start = std::time::Instant::now();
+        let start = forge_types::test_cpu::ThreadCpu::now();
         for _ in 0..200 {
             p.move_down();
             let _ = p.selected_row();

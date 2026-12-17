@@ -49,8 +49,10 @@ pub use job_view::{job_tail, job_views, stop_job, JobView};
 pub use live::{scope_live_tail, LiveTail, LIVE_TAIL_LINES};
 mod poll;
 mod proc_util;
+mod survivors;
 mod wait;
-pub use background::{scope_job_exit_sink, JobExit, JobExitSink};
+mod watch;
+pub use background::{scope_job_exit_sink, JobExit, JobExitSink, JobMatch};
 use poll::{run_poll, watched_jobs, PollJobs};
 use wait::refuse_fixed_wait;
 mod preview;
@@ -185,7 +187,8 @@ impl Tool for ShellTool {
                 "pty": { "type": "boolean", "description": "Run under a pseudo-terminal so interactive/tty-detecting programs work (default false). Stdin is still closed (EOF) so prompts won't hang forever. Refused when the shell sandbox is enabled (the PTY path can't be confined by Landlock)." },
                 "poll_until_exit_zero": { "type": "boolean", "description": "Poll mode (default false): re-run command every poll_interval_secs until it exits 0 or the per-call budget elapses. On budget exhaustion returns a resumable 'call again to keep waiting' result (NOT a killed timeout). Use to wait for a long external job (CI/release build); call repeatedly until ready. Not supported with pty:true." },
                 "poll_interval_secs": { "type": "integer", "minimum": 1, "description": "Gap between poll attempts in poll mode (default 5, max 60)." },
-                "background": { "type": "boolean", "description": "Start the command as a long-lived background job (default false) and return immediately with its job id. The job runs in its own session with output on a log file, so it survives this call, later calls, and Forge itself — use it for anything that must keep running (emulator, dev server, tunnel, daemon). Manage it with the `shell_job` tool. Not supported with pty or poll mode." }
+                "background": { "type": "boolean", "description": "Start the command as a long-lived background job (default false) and return immediately with its job id. The job runs in its own session with output on a log file, so it survives this call, later calls, and Forge itself — use it for anything that must keep running (emulator, dev server, tunnel, daemon). Manage it with the `shell_job` tool. Not supported with pty or poll mode." },
+                "watch": { "type": "string", "description": "With background:true only: a regex (or plain text) that wakes you with the matching line the first time a new line of the job's output matches it, in addition to the wake on exit (once per call, e.g. \"listening on|ERROR\")." }
             }
         })
     }
@@ -290,8 +293,16 @@ impl Tool for ShellTool {
                 ));
             }
             return Ok(crate::ToolRun::from(
-                background::start_background(command, &cwd, workspace.as_deref(), &self.policy)
-                    .await,
+                background::start_background(
+                    command,
+                    &cwd,
+                    workspace.as_deref(),
+                    &self.policy,
+                    args.get("watch")
+                        .and_then(Value::as_str)
+                        .filter(|w| !w.is_empty()),
+                )
+                .await,
             ));
         }
         let poll = args
@@ -975,13 +986,20 @@ mod tests {
         #[cfg(target_os = "linux")]
         #[tokio::test]
         async fn output_survives_a_detached_process_holding_the_pipe() {
-            let out = run_command(
-                "echo 'tests: 3 passed'; setsid sleep 8 & echo done",
-                ".",
-                30,
-                &no_sandbox(),
-            )
-            .await;
+            let dir = tempfile::tempdir().unwrap();
+            // Signal only after setsid has completed. Otherwise the foreground
+            // command can exit and kill the child before it has left the group.
+            let command = concat!(
+                "echo 'tests: 3 passed'; ",
+                "setsid sh -c ': > detached.ready; exec sleep 8' & ",
+                "for attempt in $(seq 1 250); do ",
+                "[ -f detached.ready ] && break; sleep 0.02; done; ",
+                "test -f detached.ready || exit 1; echo done"
+            );
+            let cwd = dir.path().to_str().unwrap();
+            let out = run_command(command, cwd, 30, &no_sandbox()).await;
+            assert!(dir.path().join("detached.ready").is_file(), "{out}");
+            assert!(out.contains("exit 0"), "{out}");
             assert!(out.contains("tests: 3 passed"), "{out}");
             assert!(out.contains("output pipe still open"), "{out}");
         }

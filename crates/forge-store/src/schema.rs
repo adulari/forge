@@ -5,6 +5,13 @@
 //! in this batch would fail to open a pre-migration DB.
 
 pub const SCHEMA: &str = r#"
+-- Fork-local additive table; older fork binaries can ignore it without a schema version bump.
+CREATE TABLE IF NOT EXISTS user_model_preference (
+    singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
+    model TEXT CHECK (model IS NULL OR length(trim(model)) > 0),
+    revision INTEGER NOT NULL CHECK (revision > 0)
+);
+
 CREATE TABLE IF NOT EXISTS session (
     id              TEXT PRIMARY KEY,
     title           TEXT,

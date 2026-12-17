@@ -20,10 +20,14 @@ pub(crate) enum Category {
     Read,
     List,
     Search,
+    /// A code-navigation lookup (`lsp`): definitions, references, types, symbols.
+    Lookup,
     Shell,
     Script,
     Created,
     Edited,
+    /// A symbol rename, which edits every file that mentions the symbol rather than one path.
+    Renamed,
     Deleted,
     Fetch,
     WebSearch,
@@ -128,6 +132,8 @@ pub(crate) fn category(card: &ToolCard) -> Category {
         "read_file" => Category::Read,
         "list_dir" => Category::List,
         "search" | "grep" | "glob" => Category::Search,
+        "lsp" => Category::Lookup,
+        "rename_symbol" => Category::Renamed,
         "shell" | "shell_job" | "python" => Category::Shell,
         "run_code" => Category::Script,
         "delete_file" => Category::Deleted,
@@ -311,6 +317,16 @@ fn counted(t: &Tally, tense: Tense) -> String {
             verb("searched for", "search for"),
             plural(n, "pattern", "patterns")
         ),
+        Category::Lookup => format!(
+            "{} {}",
+            verb("ran", "run"),
+            plural(n, "code lookup", "code lookups")
+        ),
+        Category::Renamed => format!(
+            "{} {}",
+            verb("renamed", "rename"),
+            plural(n, "symbol", "symbols")
+        ),
         Category::Shell => format!(
             "{} {}",
             verb("ran", "run"),
@@ -359,7 +375,7 @@ fn counted(t: &Tally, tense: Tense) -> String {
 /// is used instead.
 fn single(t: &Tally, tense: Tense) -> Option<String> {
     let target = t.target.trim();
-    if target.is_empty() || t.count() != 1 {
+    if target.is_empty() || t.count() != 1 || target == "rename_symbol" {
         return None;
     }
     let past = tense == Tense::Past;
@@ -370,6 +386,7 @@ fn single(t: &Tally, tense: Tense) -> Option<String> {
         Category::Shell => ("ran", "run"),
         Category::Created => ("created", "create"),
         Category::Edited => ("edited", "edit"),
+        Category::Renamed => ("renamed", "rename"),
         Category::Deleted => ("deleted", "delete"),
         Category::Fetch => ("fetched", "fetch"),
         Category::WebSearch => ("searched the web for", "search the web for"),
@@ -433,6 +450,8 @@ fn short(t: &Tally) -> String {
         Category::Read => plural(n, "file read", "files read"),
         Category::List => plural(n, "dir", "dirs"),
         Category::Search => plural(n, "search", "searches"),
+        Category::Lookup => plural(n, "lookup", "lookups"),
+        Category::Renamed => plural(n, "rename", "renames"),
         Category::Shell => plural(n, "command", "commands"),
         Category::Script => plural(n, "script", "scripts"),
         Category::Created => format!("{}{stat}", plural(n, "new file", "new files")),

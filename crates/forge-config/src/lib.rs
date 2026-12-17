@@ -13,6 +13,10 @@ use forge_types::{
 use serde::{Deserialize, Serialize};
 
 mod adaptive_effort;
+mod disable_hint;
+pub use disable_hint::{disabled_refusal, unsendable_reason};
+mod key_removal;
+pub use key_removal::{remove_api_key_by_suffix, KeyRemoval};
 pub mod advisor;
 pub mod ci_parity;
 pub mod expert;
@@ -1378,8 +1382,8 @@ pub struct LspConfig {
     pub timeout_ms: u64,
     /// Maximum resident memory for one analyzer process tree, in MiB. `0` disables the guard.
     ///
-    /// Forge runs at most one analyzer process tree at a time, so this is also the process-wide
-    /// aggregate LSP memory ceiling.
+    /// Forge runs at most two analyzer process trees at a time (one when available memory is below
+    /// two of these limits), so twice this is the process-wide aggregate LSP memory ceiling.
     #[serde(default = "default_lsp_memory_limit_mb")]
     pub memory_limit_mb: u64,
     /// Stop an analyzer after this many idle seconds. A later edit starts it again on demand.
@@ -1819,6 +1823,11 @@ pub fn builtin_deny_rules() -> Vec<PermissionRule> {
             v
         }),
         deny("multi_edit", &{
+            let mut v = secrets.to_vec();
+            v.extend(["**/.ssh/**", "/etc/**"]);
+            v
+        }),
+        deny("rename_symbol", &{
             let mut v = secrets.to_vec();
             v.extend(["**/.ssh/**", "/etc/**"]);
             v
@@ -3636,7 +3645,7 @@ pub fn write_permission_mode(permission: PermissionMode) -> Result<PathBuf, Conf
 
 /// Set the top-level `permission_mode` key by editing the text, so comments, ordering and every
 /// other key survive (a parse-and-reserialize drops all comments).
-fn set_top_level_permission_mode(existing: &str, mode: &str) -> String {
+pub fn set_top_level_permission_mode(existing: &str, mode: &str) -> String {
     let line = format!("permission_mode = \"{mode}\"");
     let mut out: Vec<String> = Vec::new();
     let mut replaced = false;
@@ -3789,6 +3798,9 @@ pub fn is_non_chat_model(id: &str) -> bool {
         "imagen",
         "veo-",
         "veo3",
+        // Provider-qualified bare Veo IDs (for example veo-free/veo).
+        "veo-free/veo",
+        "seedance",
         "lyria",
         "nano-banana",
         "grok-imagine",
@@ -3823,6 +3835,8 @@ pub fn is_non_chat_model(id: &str) -> bool {
         "llama-guard",
         "shieldgemma",
         "guard-",
+        "gpt-oss-safeguard",
+        "nemoguard",
     ];
     DENY.iter().any(|p| l.contains(p))
 }
@@ -5126,6 +5140,15 @@ auto = "local"
             "xai-oauth::grok-imagine-video",
             "qwencloud::wan2.7-image-pro",
             "qwencloud::wan2.7-image",
+            "omniroute::aihorde/stable_diffusion",
+            "omniroute::aihorde/stable_diffusion_2.1",
+            "omniroute::aihorde/stable_diffusion_inpainting",
+            "omniroute::aihorde/waifu_diffusion",
+            "omniroute::veo-free/seedance",
+            "omniroute::veo-free/veo",
+            "omniroute::nvidia/nvidia/llama-3.1-nemoguard-8b-topic-control",
+            "omniroute::nvidia/nvidia/llama-3.1-nemotron-safety-guard-8b-v3",
+            "omniroute::openrouter/openai/gpt-oss-safeguard-20b",
         ] {
             assert!(is_non_chat_model(id), "{id} should be non-chat");
         }
@@ -5140,6 +5163,7 @@ auto = "local"
             "openrouter::qwen/qwen3.5-397b-a17b",
             "xai-oauth::grok-4.3",
             "xai-oauth::grok-build-0.1",
+            "openrouter::openai/gpt-oss-120b",
         ] {
             assert!(!is_non_chat_model(id), "{id} is a chat model, must be kept");
         }

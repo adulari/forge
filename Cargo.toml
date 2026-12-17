@@ -46,7 +46,7 @@ forge-anywhere-protocol = { package = "forge-agent-anywhere-protocol", path = "c
 tokio = { version = "1.52", features = ["rt-multi-thread", "macros", "sync", "fs", "process", "io-util", "time", "net", "signal"] }
 async-trait = "0.1"
 # MCP protocol SDK; exact pin required for SSE stream compatibility.
-rmcp = { version = "=3.10.0", default-features = false }
+rmcp = { version = "=3.12.0", default-features = false }
 futures = "0.3"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
@@ -55,7 +55,7 @@ anyhow = "1"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 clap = { version = "4.6", features = ["derive"] }
-rusqlite = { version = "0.41", features = ["bundled", "trace", "backup"] }
+rusqlite = { version = "0.43", features = ["bundled", "trace", "backup"] }
 uuid = { version = "1", features = ["v4"] }
 genai = { package = "forge-agent-genai", version = "=0.6.5-forge.1", path = "vendor/genai-0.6.5" }
 # unstable-rendered-line-info: Paragraph::line_count, used to size insert_before so
@@ -90,7 +90,7 @@ reqwest = { version = "0.13", default-features = false, features = ["json", "que
 # file/image uploads on POST /api/upload. qrcode renders a scan-to-connect matrix into the TUI.
 axum = { version = "0.8", features = ["ws", "multipart"] }
 tokio-tungstenite = "0.30"
-qrcode = { version = "0.14", default-features = false }
+qrcode = { version = "0.15", default-features = false }
 # Cross-platform hardware probe (total RAM, CPU cores) to recommend a local-LLM size. default
 # off + only the components we read, to keep the dep light.
 sysinfo = { version = "0.39", default-features = false, features = ["system"] }
@@ -102,7 +102,7 @@ x25519-dalek = { version = "3", features = ["static_secrets"] }
 hkdf = "0.13"
 sha2 = "0.11"
 zeroize = { version = "1", features = ["derive"] }
-bip39 = "2"
+bip39 = "3"
 
 [profile.release]
 lto = "thin"

@@ -34,6 +34,11 @@ pub struct LspServer {
     pub(crate) capabilities: Value,
     /// Open `$/progress` tokens; a non-empty set means the server is still indexing.
     progress_active: HashSet<String>,
+    /// Whether the server has opened any `$/progress` task since it started.
+    progress_seen: bool,
+    /// rust-analyzer's own "I am done loading" flag (`experimental/serverStatus`); `None` until
+    /// a server reports it.
+    quiescent: Option<bool>,
     /// Bounded tail of the server's stderr. A server that dies during the handshake reports the
     /// real cause here (a missing rustup component, a bad config) while stdout only shows EOF.
     stderr: Arc<Mutex<String>>,
@@ -124,6 +129,8 @@ impl LspServer {
             doc_hashes: HashMap::new(),
             capabilities: Value::Null,
             progress_active: HashSet::new(),
+            progress_seen: false,
+            quiescent: None,
             stderr,
             stderr_reader,
             memory_guard,
@@ -176,8 +183,10 @@ impl LspServer {
         &mut self,
         root_uri: &str,
         timeout: Duration,
+        initialization_options: Option<Value>,
     ) -> std::io::Result<()> {
-        self.initialize_inner(root_uri, timeout, None, true).await
+        self.initialize_inner(root_uri, timeout, initialization_options, true)
+            .await
     }
 
     async fn initialize_inner(
@@ -327,7 +336,22 @@ impl LspServer {
 
     /// Whether the server has an open `$/progress` task (still indexing).
     pub(crate) fn is_indexing(&self) -> bool {
-        !self.progress_active.is_empty()
+        !self.progress_active.is_empty() || self.quiescent == Some(false)
+    }
+
+    /// Whether the server has finished at least its first reported task. A newly started
+    /// rust-analyzer answers "nothing" before it has loaded the workspace, and before its first
+    /// progress report, so until this holds an empty answer says nothing about the code.
+    /// Whether the server has said anything about its own state yet.
+    pub(crate) fn reports_state(&self) -> bool {
+        self.progress_seen || self.quiescent.is_some()
+    }
+
+    pub(crate) fn has_settled_once(&self) -> bool {
+        match self.quiescent {
+            Some(quiescent) => quiescent && self.progress_active.is_empty(),
+            None => self.progress_seen && self.progress_active.is_empty(),
+        }
     }
 
     /// Send one request and wait for its response, answering the server's own requests and
@@ -404,6 +428,11 @@ impl LspServer {
     /// Handle a server-initiated message: answer its requests, track progress, drop the rest.
     async fn answer_incoming(&mut self, msg: &Value) -> Result<(), NavError> {
         let method = msg.get("method").and_then(Value::as_str).unwrap_or("");
+        if method == "experimental/serverStatus" {
+            if let Some(quiescent) = msg.pointer("/params/quiescent").and_then(Value::as_bool) {
+                self.quiescent = Some(quiescent);
+            }
+        }
         if method == "$/progress" {
             let token = msg
                 .pointer("/params/token")
@@ -412,6 +441,7 @@ impl LspServer {
             match msg.pointer("/params/value/kind").and_then(Value::as_str) {
                 Some("begin") => {
                     self.progress_active.insert(token);
+                    self.progress_seen = true;
                 }
                 Some("end") => {
                     self.progress_active.remove(&token);
@@ -534,12 +564,16 @@ fn initialize_request(
             "textDocument": {
                 "publishDiagnostics": {},
                 "definition": { "linkSupport": true },
+                "implementation": { "linkSupport": true },
                 "references": {},
+                "rename": { "prepareSupport": true },
                 "hover": { "contentFormat": ["plaintext", "markdown"] }
             },
             "general": { "positionEncodings": ["utf-16"] },
-            "workspace": { "configuration": true },
-            "window": { "workDoneProgress": true }
+            "workspace": { "configuration": true, "symbol": {} },
+            "window": { "workDoneProgress": true },
+            // rust-analyzer then reports when it has finished loading the workspace.
+            "experimental": { "serverStatusNotification": true }
         });
         params["workspaceFolders"] = json!([{ "uri": root_uri, "name": "workspace" }]);
     }
@@ -806,15 +840,29 @@ mod tests {
         let replay = dir.join("replay");
         let log = dir.join("log");
         std::fs::write(&replay, bytes).unwrap();
-        let script = format!(
-            "cat {}; cat <&0 >{} & exec sleep 30",
-            replay.display(),
-            log.display()
-        );
-        let server = LspServer::spawn("/bin/sh", &["-c".to_string(), script])
-            .await
-            .unwrap();
+        // A foreground reader keeps stdin; the shell must keep stdout open until
+        // the reader exits, so a quiet server can time out instead of reporting EOF.
+        let args = [
+            "-c".to_string(),
+            "cat \"$1\"; cat >\"$2\"; exit $?".to_string(),
+            "fixture".to_string(),
+            replay.display().to_string(),
+            log.display().to_string(),
+        ];
+        let server = LspServer::spawn("/bin/sh", &args).await.unwrap();
         (server, log)
+    }
+
+    #[cfg(unix)]
+    async fn wait_for_fixture_log(log: &std::path::Path, ready: impl Fn(&str) -> bool) -> String {
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(3);
+        loop {
+            let sent = std::fs::read_to_string(log).unwrap_or_default();
+            if ready(&sent) || tokio::time::Instant::now() >= deadline {
+                return sent;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
     }
 
     #[cfg(unix)]
@@ -836,8 +884,10 @@ mod tests {
             .unwrap();
         assert_eq!(result, json!({"ok": true}));
         assert!(server.is_indexing());
-        tokio::time::sleep(Duration::from_millis(200)).await;
-        let sent = std::fs::read_to_string(log).unwrap();
+        let sent = wait_for_fixture_log(&log, |sent| {
+            sent.contains(r#""id":7,"jsonrpc":"2.0","result":[null,null]"#)
+        })
+        .await;
         assert!(
             sent.contains(r#""method":"textDocument/definition""#),
             "{sent}"
@@ -859,8 +909,10 @@ mod tests {
             .await
             .unwrap_err();
         assert!(matches!(error, NavError::TimedOut), "{error:?}");
-        tokio::time::sleep(Duration::from_millis(200)).await;
-        let sent = std::fs::read_to_string(log).unwrap();
+        let sent = wait_for_fixture_log(&log, |sent| {
+            sent.contains(r#""method":"$/cancelRequest","params":{"id":1}"#)
+        })
+        .await;
         assert!(
             sent.contains(r#""method":"$/cancelRequest","params":{"id":1}"#),
             "{sent}"
@@ -883,8 +935,12 @@ mod tests {
         std::fs::write(&b, "two").unwrap();
         std::fs::remove_file(&c).unwrap();
         server.resync_from_disk().await.unwrap();
-        tokio::time::sleep(Duration::from_millis(200)).await;
-        let sent = std::fs::read_to_string(log).unwrap();
+        let sent = wait_for_fixture_log(&log, |sent| {
+            sent.matches("textDocument/didOpen").count() >= 3
+                && sent.contains("textDocument/didChange")
+                && sent.contains("textDocument/didClose")
+        })
+        .await;
         assert_eq!(sent.matches("textDocument/didOpen").count(), 3, "{sent}");
         assert_eq!(sent.matches("textDocument/didChange").count(), 1, "{sent}");
         assert!(sent.contains(&format!("file://{}", b.display())));

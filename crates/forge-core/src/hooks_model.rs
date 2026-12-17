@@ -26,6 +26,15 @@ impl Session {
         to: Option<String>,
         source: &str,
     ) -> Result<(), String> {
+        if let Some(refusal) = to.as_deref().and_then(|set| {
+            forge_mesh::parse_pin_set(set)
+                .iter()
+                .find_map(|model| forge_config::disabled_refusal(model, &self.config.mesh.disabled))
+        }) {
+            self.presenter
+                .emit(PresenterEvent::Warning(format!("⎇ {refusal}")));
+            return Err(refusal);
+        }
         let from = self
             .restored_turn_state()
             .model
@@ -68,7 +77,16 @@ impl Session {
                 return Err(refused);
             }
         }
-        self.pin_model(to);
+        if matches!(source, "command" | "picker") {
+            if let Err(error) = self.remember_manual_model(to) {
+                let message = format!("model selection not saved: {error}");
+                self.presenter
+                    .emit(PresenterEvent::Warning(message.clone()));
+                return Err(message);
+            }
+        } else {
+            self.pin_model(to);
+        }
         self.fire_post_model_switch(&target, fields).await;
         Ok(())
     }

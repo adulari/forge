@@ -756,7 +756,11 @@ pub(crate) async fn serve_cmd(
     // resurrected is never mistaken for one whose session ended.
     let supervised = state.clone();
     tokio::spawn(async move {
-        resurrect_fleet(supervised.clone()).await;
+        // Its own task: a panic while restoring one session must not also take the drain and
+        // dispatch supervisors down with it.
+        if let Err(error) = tokio::spawn(resurrect_fleet(supervised.clone())).await {
+            eprintln!("⚠ restoring the previous fleet stopped early: {error}");
+        }
         tokio::spawn(crate::serve_drain::run(supervised.clone()));
         crate::serve_dispatch::run_supervisor(supervised).await;
     });
@@ -855,6 +859,7 @@ pub(crate) async fn serve_cmd(
     }
 
     println!("⚒ forge serve — multi-session daemon");
+    crate::daemon_failing::clear();
     println!("  listening on {addr} (stable port; sessions survive disconnects)");
     // The token is the credential: only a terminal gets it. Under `forge service` stdout is the
     // systemd journal, which other users and log shippers can read.
@@ -1113,10 +1118,7 @@ pub(crate) fn daemon_routes(state: Arc<DaemonState>) -> Router {
         // Provider/account management is deliberately Direct-only. These routes are absent from
         // forge-anywhere-protocol's typed allowlist, and responses never contain raw credentials.
         .route(&format!("{base}/api/providers"), get(providers_page))
-        .route(
-            &format!("{base}/api/providers/{{provider}}/keys"),
-            post(store_provider_key).delete(remove_provider_keys),
-        )
+        .merge(serve_providers::key_routes(&base))
         .route(
             &format!("{base}/api/providers/{{provider}}"),
             patch(set_provider_enabled),
@@ -2023,7 +2025,7 @@ pub(crate) async fn fork_session(
         worktree: adopted_worktree,
         title: child_title
             .clone()
-            .unwrap_or_else(|| format!("Fork of {}", &id[..id.len().min(8)])),
+            .unwrap_or_else(|| format!("Fork of {}", id.chars().take(8).collect::<String>())),
         mock: state.mock,
         model: requested_model.clone().or_else(|| {
             // A `--mock` daemon's sessions record `mock::mock`, which is not a real provider id.
@@ -2131,7 +2133,7 @@ pub(crate) async fn resurrect_fleet(state: Arc<DaemonState>) {
             let _ = state.store.set_session_daemon_live(&id, false);
             println!(
                 "  session {} is open in a terminal; leaving it there",
-                &id[..id.len().min(8)]
+                id.chars().take(8).collect::<String>()
             );
             continue;
         }
@@ -2459,7 +2461,7 @@ pub(crate) use crate::serve_worktree_start::worktree_repo_and_branch;
 /// `Err` when git could not answer (an `index.lock`, a broken repo): a merge must then refuse,
 /// because its conflict path ends in `reset --hard` and would discard work it never saw.
 pub(crate) fn base_dirty_tracked(repo_root: &std::path::Path) -> Result<Vec<String>, String> {
-    let out = std::process::Command::new("git")
+    let out = forge_core::git_guard::command(false)
         .args([
             "-C",
             repo_root.to_str().unwrap_or("."),
@@ -2490,7 +2492,7 @@ fn remove_worktree(repo_root: &std::path::Path, worktree: &str, branch: &str) ->
         vec!["-C", root, "worktree", "remove", "--force", worktree],
         vec!["-C", root, "branch", "-D", branch],
     ] {
-        match std::process::Command::new("git").args(&args).output() {
+        match forge_core::git_guard::command(false).args(&args).output() {
             Ok(o) if !o.status.success() => {
                 errs.push(String::from_utf8_lossy(&o.stderr).trim().to_string());
             }
@@ -2515,16 +2517,12 @@ enum MergeOutcome {
 
 /// Run `git -C <root> <args>`, returning trimmed stdout on success.
 pub(crate) fn git_stdout(root: &std::path::Path, args: &[&str]) -> Result<String, String> {
-    let mut full = vec!["-C", root.to_str().unwrap_or(".")];
-    full.extend_from_slice(args);
-    let out = std::process::Command::new("git")
-        .args(&full)
-        .output()
-        .map_err(|e| e.to_string())?;
-    if !out.status.success() {
-        return Err(String::from_utf8_lossy(&out.stderr).trim().to_string());
-    }
-    Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
+    forge_core::git_guard::stdout(root, args, false)
+}
+
+/// [`git_stdout`] for a command whose hooks the user relies on (a commit).
+pub(crate) fn git_stdout_hooked(root: &std::path::Path, args: &[&str]) -> Result<String, String> {
+    forge_core::git_guard::stdout(root, args, true)
 }
 
 /// Parse the conflicted-file list `git apply --3way` prints to stderr, tolerating both the modern
@@ -2593,11 +2591,13 @@ fn run_merge_inner(
         Ok(n) => *note = n,
         Err(msg) => return MergeOutcome::BaseBehind(msg),
     }
-    let diff = std::process::Command::new("git")
+    let diff = forge_core::git_guard::command(false)
         .args([
             "-C",
             repo_root.to_str().unwrap_or("."),
             "diff",
+            "--no-ext-diff",
+            "--no-textconv",
             // `--binary` so images and other blobs carry full index lines `git apply` can use;
             // `T` so a file turned into a symlink (or back) is not mistaken for an empty patch,
             // which would take the no-op path below and delete the branch with the work on it.
@@ -2617,7 +2617,7 @@ fn run_merge_inner(
         remove_worktree(repo_root, worktree, branch);
         return MergeOutcome::Clean;
     }
-    let apply = std::process::Command::new("git")
+    let apply = forge_core::git_guard::command(false)
         .args([
             "-C",
             repo_root.to_str().unwrap_or("."),
@@ -2648,7 +2648,7 @@ fn run_merge_inner(
     // `git apply --3way` writes conflict markers + a conflicted index otherwise. Safe because the
     // caller refused to start on a dirty base, so HEAD is the pre-merge state.
     let stderr = String::from_utf8_lossy(&apply.stderr).into_owned();
-    let restore = std::process::Command::new("git")
+    let restore = forge_core::git_guard::command(false)
         .args([
             "-C",
             repo_root.to_str().unwrap_or("."),

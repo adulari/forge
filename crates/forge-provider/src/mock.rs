@@ -178,6 +178,33 @@ impl Provider for MockProvider {
             ));
         }
 
+        // `mock:call <tool> <json args>` → call that one tool with those arguments, then answer.
+        // Lets a tool be exercised end to end (permissions, cards, results) without a real model.
+        if let Some((tool, args)) = tool_call_of(last_user) {
+            let ran = messages
+                .iter()
+                .rev()
+                .take_while(|m| m.role != Role::User)
+                .any(|m| m.role == Role::Assistant && m.tool_calls.iter().any(|c| c.name == tool));
+            if ran {
+                let content = "Called the tool.";
+                stream_words(content, on_event).await;
+                return Ok(resp(content, vec![], 42, 18));
+            }
+            let content = "Calling it now.";
+            stream_words(content, on_event).await;
+            return Ok(resp(
+                content,
+                vec![ToolCall {
+                    id: new_id(),
+                    name: tool,
+                    args,
+                }],
+                30,
+                12,
+            ));
+        }
+
         // Planning turn → render the plan card, then stop for approval.
         if wants_plan {
             if plan_proposed {
@@ -416,9 +443,54 @@ fn shell_command_of(user_text: &str) -> Option<String> {
     (!command.is_empty()).then(|| command.to_string())
 }
 
+/// The tool name and JSON arguments after a `mock:call` trigger: `mock:call lsp {"op":"hover"}`.
+/// Arguments that are not a JSON object are ignored and the tool is called with none.
+fn tool_call_of(user_text: &str) -> Option<(String, Value)> {
+    let at = user_text.to_lowercase().find("mock:call")?;
+    let rest = user_text[at + "mock:call".len()..].trim();
+    let (tool, args) = rest.split_once(char::is_whitespace).unwrap_or((rest, ""));
+    if tool.is_empty() {
+        return None;
+    }
+    let args = serde_json::from_str::<Value>(args.trim())
+        .ok()
+        .filter(Value::is_object)
+        .unwrap_or_else(|| json!({}));
+    Some((tool.to_string(), args))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn mock_call_calls_the_named_tool_with_its_arguments_once_per_turn() {
+        let p = MockProvider;
+        let prompt = r#"mock:call lsp {"op":"definition","path":"a.ts","line":3,"symbol":"add"}"#;
+        let mut msgs = vec![Message::user(prompt)];
+        let res = p.complete("mock", &msgs, &[], &mut |_| {}).await.unwrap();
+        assert_eq!(res.tool_calls[0].name, "lsp");
+        assert_eq!(res.tool_calls[0].args["op"], "definition");
+        assert_eq!(res.tool_calls[0].args["line"], 3);
+        msgs.push(Message::assistant_tool_calls(
+            "Calling it now.",
+            res.tool_calls,
+        ));
+        msgs.push(Message::new(Role::Tool, "ok"));
+        let res = p.complete("mock", &msgs, &[], &mut |_| {}).await.unwrap();
+        assert!(!res.wants_tools());
+        let res = p
+            .complete(
+                "mock",
+                &[Message::user("mock:call list_dir")],
+                &[],
+                &mut |_| {},
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.tool_calls[0].name, "list_dir");
+        assert_eq!(res.tool_calls[0].args, json!({}));
+    }
 
     #[tokio::test]
     async fn mock_shell_runs_the_typed_command_once_per_turn() {

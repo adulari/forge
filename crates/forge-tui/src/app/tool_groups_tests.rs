@@ -498,3 +498,61 @@ fn a_focused_row_keeps_its_failure_count() {
         "{row}"
     );
 }
+
+fn lookup(op: &str) -> ToolCard {
+    done(
+        "lsp",
+        &format!(r#"{{"op":"{op}","path":"src/math.ts","line":3,"symbol":"add"}}"#),
+    )
+}
+
+#[test]
+fn lsp_is_a_lookup_counted_next_to_searches() {
+    assert_eq!(category(&lookup("definition")), Category::Lookup);
+    let cards = [
+        done("grep", r#"{"pattern":"fn main"}"#),
+        lookup("definition"),
+        lookup("references"),
+    ];
+    assert_eq!(text(&cards), "Searched for 1 pattern, ran 2 code lookups");
+    assert_eq!(
+        summary_text_short(&summarize(&cards)),
+        "1 search, 2 lookups"
+    );
+    assert_eq!(text(&[lookup("hover")]), "Ran 1 code lookup");
+    assert_eq!(
+        text(&[failed("lsp", r#"{"op":"definition"}"#)]),
+        "Tried to run 1 code lookup"
+    );
+    assert_eq!(text(&[done("lsp", "{}")]), "Ran 1 code lookup");
+}
+
+#[test]
+fn rename_symbol_is_an_edit_that_names_the_symbol_not_a_file() {
+    let rename = |from: &str, to: &str| {
+        done(
+            "rename_symbol",
+            &format!(r#"{{"path":"src/a.ts","line":2,"symbol":"{from}","new_name":"{to}"}}"#),
+        )
+    };
+    assert_eq!(category(&rename("add", "sum")), Category::Renamed);
+    assert_eq!(text(&[rename("add", "sum")]), "Renamed add -> sum");
+    let cards = [
+        change("edit_file", "src/a.ts", DiffKind::Modified, Some("a"), "b"),
+        rename("add", "sum"),
+        rename("sub", "diff"),
+    ];
+    assert_eq!(text(&cards), "Edited src/a.ts (+1 −1), renamed 2 symbols");
+    assert_eq!(
+        summary_text_short(&summarize(&cards)),
+        "1 file edited (+1 −1), 2 renames"
+    );
+    assert_eq!(
+        text(&[failed(
+            "rename_symbol",
+            r#"{"symbol":"add","new_name":"sum"}"#
+        )]),
+        "Tried to rename add -> sum"
+    );
+    assert_eq!(text(&[done("rename_symbol", "{}")]), "Renamed 1 symbol");
+}

@@ -39,6 +39,31 @@ export async function detectForgeServe(): Promise<DetectedServeState | null> {
   }
 }
 
+/** The deadman marker `forge serve` leaves while it keeps failing to start. */
+export interface DaemonFailing {
+  last: number;
+  failures: number;
+  exit_code?: number | null;
+  error: string;
+}
+
+/**
+ * Null on every other platform, when the daemon is healthy, or when the marker is stale. A failed
+ * invoke rejects instead of answering null: callers keep the last known state when the call
+ * fails and clear the banner only on a real "not failing" answer.
+ */
+export async function detectDaemonFailing(): Promise<DaemonFailing | null> {
+  if (!isTauri) return null;
+  return invokeTauri<DaemonFailing | null>("daemon_failing");
+}
+
+export function daemonFailingMessage(failing: DaemonFailing): string {
+  const starts = failing.failures === 1 ? "1 failed start" : `${failing.failures} failed starts`;
+  const code = failing.exit_code != null ? `, exit ${failing.exit_code}` : "";
+  const error = failing.error.trim() || "unknown";
+  return `The Forge daemon is failing: ${starts}${code}, last error: ${error}. Run \`forge doctor\`.`;
+}
+
 /** Whether a `forge` executable is on `PATH` — gates the "start a local server?" offer. */
 export async function forgeBinaryAvailable(): Promise<boolean> {
   if (!isTauri) return false;

@@ -334,8 +334,8 @@ pub const COMMANDS: &[Command] = &[
     },
     Command {
         name: "loop",
-        desc: "re-run a task each turn until done, optionally gated on checks and a budget",
-        usage: "/loop <task> [--gate \"<cmd>\"]... [--max-tokens N] [--max-minutes N]",
+        desc: "re-run a task until done, or `/loop 5m <prompt>` to repeat it on a timer",
+        usage: "/loop <interval> <prompt> | /loop <task> [--gate \"<cmd>\"]... [--max-tokens N] [--max-minutes N]",
     },
     Command {
         name: "effort",
@@ -406,6 +406,11 @@ pub const COMMANDS: &[Command] = &[
         name: "control",
         desc: "control tools: what agents may do to this app, and what they did",
         usage: "/control",
+    },
+    Command {
+        name: "access",
+        desc: "switch providers and models on or off, remove a stored key",
+        usage: "/access",
     },
     Command {
         name: "remote",

@@ -1,7 +1,7 @@
 //! A provider added to config.toml mid-process becomes known without a restart.
 //!
 //! Own integration binary: the registries are process-global and the test redirects
-//! `XDG_CONFIG_HOME`, which would race with unrelated unit tests sharing a process.
+//! `FORGE_TEST_CONFIG_DIR`, which would race with unrelated unit tests sharing a process.
 
 use forge_config::{
     add_custom_provider, custom_provider, known_key_providers, provider_set_fingerprint,
@@ -26,8 +26,7 @@ fn gateway() -> CustomProviderConfig {
 fn adding_and_removing_a_custom_provider_is_picked_up_by_a_reload() {
     let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
     let dir = tempfile::tempdir().unwrap();
-    std::env::set_var("XDG_CONFIG_HOME", dir.path());
-    std::env::set_var("HOME", dir.path());
+    std::env::set_var("FORGE_TEST_CONFIG_DIR", dir.path());
 
     // Initialise the registry before the provider exists (the long-running process).
     assert!(custom_provider("modelgateway").is_none());
@@ -58,8 +57,7 @@ fn a_stored_key_changes_the_provider_set_fingerprint() {
     let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
     std::env::remove_var("GROQ_API_KEY");
     let dir = tempfile::tempdir().unwrap();
-    std::env::set_var("XDG_CONFIG_HOME", dir.path());
-    std::env::set_var("HOME", dir.path());
+    std::env::set_var("FORGE_TEST_CONFIG_DIR", dir.path());
     let before = provider_set_fingerprint();
     forge_config::secret_store::set("groq", "gsk_test").unwrap();
     assert_ne!(provider_set_fingerprint(), before);

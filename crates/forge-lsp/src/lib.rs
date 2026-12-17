@@ -14,8 +14,14 @@
 //! a turn.
 
 pub mod nav;
+pub mod nav_ops;
+mod nav_rust;
+mod nav_start;
+mod nav_ts;
+mod pool;
 pub mod position;
 pub mod registry;
+pub mod rename;
 pub mod rpc;
 pub mod server;
 pub mod types;

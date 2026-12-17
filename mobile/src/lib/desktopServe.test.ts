@@ -1,13 +1,17 @@
 import { describe, expect, it, vi } from "vitest";
 
 import {
+  daemonFailingMessage,
   desktopConnectUrl,
+  detectDaemonFailing,
   resolveDesktopConnection,
   type DesktopConnectionProbes,
   type DetectedServeState,
 } from "./desktopServe";
 
 vi.mock("./platform", () => ({ isTauri: true }));
+const invokeMock = vi.fn();
+vi.mock("@tauri-apps/api/core", () => ({ invoke: (cmd: string) => invokeMock(cmd) }));
 
 const daemon = (overrides: Partial<DetectedServeState> = {}): DetectedServeState => ({
   pid: 1234,
@@ -92,5 +96,34 @@ describe("desktop launch connection", () => {
     const found = daemon({ exposure: "lan", fingerprint: null });
     const plan = await resolveDesktopConnection(probes({ detect: vi.fn(async () => found) }));
     expect(plan).toEqual({ kind: "confirm-lan", state: found });
+  });
+});
+
+describe("daemon failing notice", () => {
+  it("names the failure count, exit code, last error and the doctor remedy", () => {
+    const text = daemonFailingMessage({ last: 1, failures: 3, exit_code: 78, error: "schema too new" });
+    expect(text).toContain("3 failed starts");
+    expect(text).toContain("exit 78");
+    expect(text).toContain("schema too new");
+    expect(text).toContain("forge doctor");
+  });
+
+  it("survives a single failure with no exit code and an empty error", () => {
+    const text = daemonFailingMessage({ last: 1, failures: 1, error: " " });
+    expect(text).toContain("1 failed start,");
+    expect(text).not.toContain("exit");
+    expect(text).toContain("last error: unknown");
+  });
+});
+
+describe("detectDaemonFailing", () => {
+  it("rejects on an invoke error so the banner keeps its last state", async () => {
+    invokeMock.mockRejectedValueOnce(new Error("ipc hiccup"));
+    await expect(detectDaemonFailing()).rejects.toThrow("ipc hiccup");
+  });
+
+  it("answers null when the daemon is healthy", async () => {
+    invokeMock.mockResolvedValueOnce(null);
+    await expect(detectDaemonFailing()).resolves.toBeNull();
   });
 });

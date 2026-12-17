@@ -242,6 +242,7 @@ async fn continuing_a_linked_session_syncs_instead_of_importing_again() {
     assert_eq!(row["linked_session_id"], id);
 
     append_claude_turn(&path, "ran the benchmarks");
+    settle(&path);
     let (status, synced) = http_post(
         &app,
         &format!("/api/claude/sessions/{cc_id}/continue"),
@@ -276,6 +277,7 @@ async fn continuing_an_unknown_claude_session_imports_it_and_a_missing_one_is_40
     let (_, exported) = http_post(&app, &format!("/api/sessions/{source}/claude"), json!({})).await;
     let cc_id = exported["cc_session_id"].as_str().unwrap().to_string();
 
+    settle(&fx.transcript(&cc_id));
     // A daemon that never saw the link: the same transcript, an empty store.
     let other = router(Arc::new(Store::open_in_memory().unwrap()), fx.work.path());
     let (status, body) = http_post(
@@ -326,4 +328,154 @@ async fn a_driver_that_went_busy_after_the_check_is_not_shut_down() {
     assert!(registry.get("busy").await.is_some());
     assert!(registry.remove_if_idle("idle").await.unwrap().is_some());
     assert!(registry.get("idle").await.is_none());
+}
+
+#[tokio::test]
+async fn continuing_while_claude_code_has_the_session_open_is_409() {
+    let fx = Fixture::new();
+    let id = fx.session(&[("user", "hi"), ("assistant", "hello")]);
+    let app = fx.router();
+    let (_, exported) = http_post(&app, &format!("/api/sessions/{id}/claude"), json!({})).await;
+    let cc_id = exported["cc_session_id"].as_str().unwrap().to_string();
+    let path = fx.transcript(&cc_id);
+    append_claude_turn(&path, "mid tool call");
+    let mut claude = std::process::Command::new("bash")
+        .args(["-c", &format!("exec -a claude sleep 30 # {cc_id}")])
+        .current_dir(fx.work.path())
+        .spawn()
+        .unwrap();
+    let (status, body) = http_post(
+        &app,
+        &format!("/api/claude/sessions/{cc_id}/continue"),
+        json!({}),
+    )
+    .await;
+    let _ = claude.kill();
+    let _ = claude.wait();
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert!(body.to_string().contains("looks open"), "{body}");
+}
+
+#[tokio::test]
+async fn when_both_sides_changed_the_routes_open_a_new_session_and_say_so() {
+    let fx = Fixture::new();
+    let id = fx.session(&[("user", "hi"), ("assistant", "hello")]);
+    let app = fx.router();
+    let (_, exported) = http_post(&app, &format!("/api/sessions/{id}/claude"), json!({})).await;
+    assert_eq!(exported["diverged"], false);
+    let cc_id = exported["cc_session_id"].as_str().unwrap().to_string();
+    let path = fx.transcript(&cc_id);
+    append_claude_turn(&path, "on the claude side");
+    settle(&path);
+    fx.add_turns(&id, 2, &[("user", "on the forge side")]);
+
+    let (status, body) = http_post(
+        &app,
+        &format!("/api/claude/sessions/{cc_id}/continue"),
+        json!({}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["diverged"], true);
+    let fresh = body["session_id"].as_str().unwrap();
+    assert_ne!(fresh, id);
+    assert!(body["warning"].as_str().unwrap().contains(&id));
+
+    // The other direction, on a new pair.
+    let id2 = fx.session(&[("user", "again"), ("assistant", "ok")]);
+    let (_, exported) = http_post(&app, &format!("/api/sessions/{id2}/claude"), json!({})).await;
+    let cc2 = exported["cc_session_id"].as_str().unwrap().to_string();
+    let path2 = fx.transcript(&cc2);
+    append_claude_turn(&path2, "claude moved");
+    settle(&path2);
+    fx.add_turns(&id2, 2, &[("user", "forge moved")]);
+    let (status, body) = http_post(&app, &format!("/api/sessions/{id2}/claude"), json!({})).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["diverged"], true);
+    assert_ne!(body["cc_session_id"], cc2.as_str());
+}
+
+/// The Claude Code hooks, memories and settings ride on the import routes as `config` items.
+#[tokio::test]
+async fn import_routes_carry_claude_config_items() {
+    let fx = Fixture::new();
+    let work = fx.work.path().to_path_buf();
+    let slug = crate::cli::commands::switch::cc_fs::slug(&work.display().to_string());
+    let memory = fx.claude.path().join("projects").join(&slug).join("memory");
+    std::fs::create_dir_all(&memory).unwrap();
+    std::fs::write(
+        memory.join("prefs.md"),
+        "---\nname: Terse\ndescription: keep it short\ntype: feedback\n---\nNo summaries.\n",
+    )
+    .unwrap();
+    std::fs::write(
+        fx.claude.path().join("settings.json"),
+        json!({
+            "env": {"TOKEN": "hunter2-hunter2-hunter2"},
+            "hooks": {"TeammateIdle": [{"hooks": [{"type": "command", "command": "idle.sh"}]}]}
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let app = fx.router();
+
+    let (status, scan) = http_get(&app, "/api/import/scan").await;
+    assert_eq!(status, StatusCode::OK, "{scan}");
+    let config = scan["config"].as_array().unwrap();
+    let find = |part: &str| {
+        config
+            .iter()
+            .find(|c| c["id"].as_str().unwrap().contains(part))
+            .unwrap_or_else(|| panic!("no {part} in {scan}"))
+            .clone()
+    };
+    let mem = find("/prefs");
+    assert_eq!(
+        (mem["kind"].as_str(), mem["status"].as_str()),
+        (Some("memory"), Some("new"))
+    );
+    let idle = find("TeammateIdle");
+    assert_eq!(idle["status"], "skipped");
+    assert!(idle["detail"]
+        .as_str()
+        .unwrap()
+        .contains("no `TeammateIdle` event"));
+    assert!(
+        !scan.to_string().contains("hunter2"),
+        "env values never leave the host"
+    );
+
+    let pick = json!({"config": [mem["id"], idle["id"]]});
+    let (status, reply) = http_post(&app, "/api/import", pick.clone()).await;
+    assert_eq!(status, StatusCode::OK, "{reply}");
+    let results = reply["config_results"].as_array().unwrap();
+    let result_of = |id: &Value| results.iter().find(|r| &r["id"] == id).unwrap()["result"].clone();
+    assert_eq!(result_of(&mem["id"]), "imported");
+    assert_eq!(result_of(&idle["id"]), "skipped");
+    let stored = fx.store.list_memories(&work.display().to_string()).unwrap();
+    assert_eq!(stored.len(), 1);
+    assert_eq!(stored[0].kind, "preference");
+
+    let (_, again) = http_post(&app, "/api/import", pick).await;
+    assert_eq!(result_of_reply(&again, &mem["id"]), "present");
+    assert_eq!(
+        fx.store
+            .list_memories(&work.display().to_string())
+            .unwrap()
+            .len(),
+        1
+    );
+
+    let (status, _) = http_post(&app, "/api/import", json!({})).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+}
+
+fn result_of_reply(reply: &Value, id: &Value) -> Value {
+    reply["config_results"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| &r["id"] == id)
+        .unwrap()["result"]
+        .clone()
 }

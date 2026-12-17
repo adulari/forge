@@ -7,12 +7,14 @@ use forge_tui::import_menu::{ImportAction, ImportRow};
 use forge_tui::{App, KeyKind};
 use tokio::sync::mpsc;
 
-use crate::cli::commands::continue_claude::continue_claude_session;
+use crate::cli::commands::continue_claude::{continue_claude_session, Continued};
+use crate::cli::commands::import::cc_migrate::{self, Ctx, Status};
 use crate::cli::commands::import_sessions::{self, Agent, Selection};
 
 enum Msg {
     Scanned(Result<Vec<ImportRow>, String>),
     Imported(Result<(usize, usize, usize), String>),
+    ConfigImported(Result<(usize, usize), String>),
     Continued(Result<ContinueDone, String>),
 }
 
@@ -40,8 +42,53 @@ fn rows(found: Vec<import_sessions::Candidate>) -> Vec<ImportRow> {
             modified: c.modified,
             imported: c.imported_session_id.is_some(),
             linked: c.linked_session_id.is_some(),
+            note: None,
+            state: None,
         })
         .collect()
+}
+
+/// Hooks, memories, permission rules and settings Claude Code has on this machine, as picker rows;
+/// only the ones that would be written are selectable.
+fn config_rows(store: &forge_store::Store) -> Vec<ImportRow> {
+    let project = std::env::current_dir().ok();
+    let Some(ctx) = Ctx::live(Some(store), project, false) else {
+        return Vec::new();
+    };
+    cc_migrate::build_plan(&ctx)
+        .into_iter()
+        .map(|item| ImportRow {
+            agent: forge_tui::import_menu::CONFIG_AGENT.to_string(),
+            title: format!("{:?}: {}", item.kind, item.title).to_lowercase(),
+            id: item.id,
+            cwd: None,
+            cwd_exists: true,
+            modified: 0,
+            imported: item.status != Status::New,
+            linked: false,
+            note: item.detail,
+            state: Some(item.status.label().to_string()),
+        })
+        .collect()
+}
+
+/// What the chat says once `/continue-claude` has made a session ready: what was done, and the
+/// warning `forge switch` would have printed when the hop was not a clean one.
+fn continue_note(c: &Continued) -> String {
+    if let (true, Some(warning)) = (c.diverged, &c.warning) {
+        return warning.clone();
+    }
+    let note = if c.imported {
+        "imported from Claude Code".to_string()
+    } else if c.appended == 0 {
+        "already up to date with Claude Code".to_string()
+    } else {
+        format!("synced {} new turns from Claude Code", c.appended)
+    };
+    match &c.warning {
+        Some(w) => format!("{note} (warning: {w})"),
+        None => note,
+    }
 }
 
 /// The folder a conversation with no folder of its own opens in: where this chat was started.
@@ -72,9 +119,32 @@ impl ImportMenuDriver {
         let tx = self.tx.clone();
         tokio::task::spawn_blocking(move || {
             let found = crate::open_store()
-                .map(|store| import_sessions::scan(Some(&store)))
+                .map(|store| {
+                    let mut all = rows(import_sessions::scan(Some(&store)));
+                    all.extend(config_rows(&store));
+                    all
+                })
                 .map_err(|e| format!("{e:#}"));
-            let _ = tx.send(Msg::Scanned(found.map(rows)));
+            let _ = tx.send(Msg::Scanned(found));
+        });
+    }
+
+    /// Apply the chosen settings rows off the render loop.
+    fn spawn_config_import(&self, ids: std::collections::HashSet<String>) {
+        let tx = self.tx.clone();
+        tokio::task::spawn_blocking(move || {
+            let done = crate::open_store()
+                .map_err(|e| format!("{e:#}"))
+                .and_then(|store| {
+                    let ctx = Ctx::live(Some(&store), std::env::current_dir().ok(), false)
+                        .ok_or_else(|| "no home or config directory".to_string())?;
+                    let plan = cc_migrate::build_plan(&ctx);
+                    let out = cc_migrate::apply(&ctx, &plan, Some(&ids));
+                    let failed = out.iter().filter(|o| o.result == "failed").count();
+                    let imported = out.iter().filter(|o| o.result == "imported").count();
+                    Ok((imported, failed))
+                });
+            let _ = tx.send(Msg::ConfigImported(done));
         });
     }
 
@@ -94,13 +164,7 @@ impl ImportMenuDriver {
                     .map_err(|e| format!("{e:#}"))
                 })
                 .map(|c| ContinueDone {
-                    note: if c.imported {
-                        "imported from Claude Code".to_string()
-                    } else if c.appended == 0 {
-                        "already up to date with Claude Code".to_string()
-                    } else {
-                        format!("synced {} new turns from Claude Code", c.appended)
-                    },
+                    note: continue_note(&c),
                     session_id: c.session_id,
                 });
             let _ = tx.send(Msg::Continued(done));
@@ -126,6 +190,10 @@ impl ImportMenuDriver {
                     app.import_menu.finish_import(imported, skipped, failed)
                 }
                 Msg::Imported(Err(error)) => app.import_menu.fail_import(error),
+                Msg::ConfigImported(Ok((imported, failed))) => {
+                    app.import_menu.finish_config(imported, failed)
+                }
+                Msg::ConfigImported(Err(error)) => app.import_menu.fail_import(error),
                 Msg::Continued(Ok(done)) => {
                     app.import_menu.finish_continue();
                     self.switch = Some(done);
@@ -153,6 +221,16 @@ impl ImportMenuDriver {
             self.spawn_continue(cc_id.clone(), app.import_menu.fallback.clone());
         }
         if let ImportAction::Import(picks) = action {
+            let (config, picks): (Vec<_>, Vec<_>) = picks
+                .into_iter()
+                .partition(|(agent, _)| agent == forge_tui::import_menu::CONFIG_AGENT);
+            if !config.is_empty() {
+                let ids = config.into_iter().map(|(_, id)| id).collect();
+                self.spawn_config_import(ids);
+            }
+            if picks.is_empty() {
+                return;
+            }
             let picks: Vec<Selection> = picks
                 .into_iter()
                 .filter_map(|(agent, id)| {
@@ -212,5 +290,46 @@ pub(crate) async fn switch_in_place(
     {
         Ok(_) => app.note(&format!("● {}", done.note)),
         Err(error) => app.note(&format!("⚠ {error:#}")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn continued(
+        imported: bool,
+        appended: usize,
+        warning: Option<&str>,
+        diverged: bool,
+    ) -> Continued {
+        Continued {
+            session_id: "s".into(),
+            imported,
+            appended,
+            warning: warning.map(String::from),
+            diverged,
+        }
+    }
+
+    #[test]
+    fn the_continue_note_carries_the_hop_warning_through() {
+        assert_eq!(
+            continue_note(&continued(false, 2, None, false)),
+            "synced 2 new turns from Claude Code"
+        );
+        assert_eq!(
+            continue_note(&continued(true, 0, Some("Claude Code rewound this session; imported it as a new Forge session"), false)),
+            "imported from Claude Code (warning: Claude Code rewound this session; imported it as a new Forge session)"
+        );
+        assert_eq!(
+            continue_note(&continued(
+                true,
+                0,
+                Some("both sides had new turns; opened a new Forge session"),
+                true
+            )),
+            "both sides had new turns; opened a new Forge session"
+        );
     }
 }

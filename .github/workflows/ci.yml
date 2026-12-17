@@ -41,6 +41,9 @@ env:
   # CI never reads a debugger-grade backtrace: panic locations come from the panic itself, not
   # from debuginfo. Dropping line tables shrinks every test binary link and the persistent target.
   CARGO_PROFILE_DEV_DEBUG: "0"
+  # The clap command tree is large enough that parsing it in a debug build overflows the 2 MiB
+  # stack of a test thread (`cli::commands::dispatch::tests` aborted with a stack overflow).
+  RUST_MIN_STACK: "16777216"
   FORGE_MAX_TARGET_CACHE_KIB: "33554432" # 32 GiB across all slots
 
 jobs:
@@ -128,7 +131,7 @@ jobs:
       # A tagged release must survive an upstream Expo patch publish; four draft releases have
       # been stuck by one (#993, #1129, #1160, #1213). The fixtures drive real `npm run` scripts,
       # so pin Node rather than inheriting whatever the self-hosted image carries.
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
         with:
           node-version: "20"
       - name: Test mobile release-path check
@@ -262,7 +265,7 @@ jobs:
         with:
           toolchain: ${{ steps.toolchain.outputs.channel }}
           targets: x86_64-pc-windows-msvc
-      - uses: Swatinem/rust-cache@f0d9c3887740aee45f6153b24b3a6b815192ec16
+      - uses: Swatinem/rust-cache@eedcf2fb1c22f010a0eb66b92f378c110977f266
         with:
           key: check-x86_64-pc-windows-msvc-${{ steps.toolchain.outputs.channel }}
           add-job-id-key: false

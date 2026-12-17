@@ -93,6 +93,7 @@ mod compaction_shape;
 mod compaction_summary;
 mod completeness;
 pub(crate) mod completion;
+mod completion_verdict;
 mod context_floor;
 pub mod context_pack;
 pub(crate) mod context_pipeline;
@@ -224,6 +225,7 @@ mod user_shell;
 pub use user_shell::UserShellRun;
 pub mod wakeup;
 pub(crate) use tool_output::tool_detail;
+pub mod git_guard;
 pub mod project_ops;
 pub mod project_registry;
 pub mod remote_url;
@@ -1141,6 +1143,7 @@ impl TaskScope {
                 | "append_file"
                 | "edit_file"
                 | "multi_edit"
+                | "rename_symbol"
                 | "delete_file"
                 | "move_file"
                 | "copy_file"
@@ -2581,7 +2584,7 @@ impl Session {
             specs.retain(|s| {
                 !matches!(
                     s.name.as_str(),
-                    "append_file" | "multi_edit" | forge_tools::PYTHON_TOOL
+                    "append_file" | "multi_edit" | "rename_symbol" | forge_tools::PYTHON_TOOL
                 )
             });
             for spec in specs.iter_mut().filter(|s| s.name == "shell") {
@@ -5375,6 +5378,9 @@ mod tests {
     #[path = "memory_capture_model.rs"]
     mod memory_capture_model_tests;
 
+    #[path = "disabled_pin.rs"]
+    mod disabled_pin_tests;
+
     #[path = "nudge_marker.rs"]
     mod nudge_marker_tests;
 
@@ -5400,6 +5406,8 @@ mod tests {
     mod droid_loop_tests;
     #[path = "hashline_edit.rs"]
     mod hashline_edit_tests;
+    #[path = "multi_file_write.rs"]
+    mod multi_file_write_tests;
 
     #[path = "goal_evaluator.rs"]
     mod goal_evaluator_tests;
@@ -8121,6 +8129,7 @@ mod tests {
             "write_file",
             "append_file",
             "multi_edit",
+            "rename_symbol",
             "notebook_edit",
             "move_file",
             "shell",
@@ -10190,7 +10199,7 @@ mod tests {
         );
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn provider_activity_keeps_a_buffered_stream_alive() {
         let store = Arc::new(Store::open_in_memory().unwrap());
         let mut config = Config::default();
@@ -13723,7 +13732,7 @@ mod tests {
         };
         let events = capture.events.clone();
         session.presenter = Box::new(capture);
-        let started = std::time::Instant::now();
+        let started = tokio::time::Instant::now();
         let result = session.run_turn("fix the bug").await.map(|o| o.text);
         let elapsed = started.elapsed();
         let events = events.lock().unwrap().clone();
@@ -13814,7 +13823,7 @@ mod tests {
         );
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn overload_retry_after_sets_the_wait() {
         let (result, _, elapsed) = overload_run(2, 1500, 600, true).await;
         assert!(result.is_ok());
@@ -13961,7 +13970,7 @@ mod tests {
         );
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn an_unknown_pin_fails_on_its_first_instant_rejection() {
         // `forge chat --model nonexistent-model-xyz`: startup already warned that no catalog lists
         // the id, so one instant refusal is the answer. Waiting the first outage backoff step
@@ -13983,7 +13992,7 @@ mod tests {
         };
         let events = capture.events.clone();
         session.presenter = Box::new(capture);
-        let started = std::time::Instant::now();
+        let started = tokio::time::Instant::now();
         let err = session.run_turn("fix the bug").await.unwrap_err();
         assert!(
             started.elapsed() < std::time::Duration::from_secs(3),
@@ -14012,7 +14021,7 @@ mod tests {
     /// silent outage backoff, then a second identical refusal) and then showed three stacked
     /// messages in provider and config jargon. A permanent "no such model" answer fails the turn
     /// on the first call, with one line that names the model and says `/model`.
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn a_pinned_model_nobody_serves_fails_at_once_in_one_plain_line() {
         for (model, why) in [
             ("ollama::llama-9", "not available on this account"),
@@ -14034,7 +14043,7 @@ mod tests {
             };
             let events = capture.events.clone();
             session.presenter = Box::new(capture);
-            let started = std::time::Instant::now();
+            let started = tokio::time::Instant::now();
             let err = session.run_turn("fix the bug").await.unwrap_err();
             assert!(
                 started.elapsed() < std::time::Duration::from_secs(2),

@@ -16,8 +16,8 @@ use forge_store::DispatchRow;
 
 use super::{dispatch_lock, load, to_json, DispatchError};
 use crate::serve::{
-    base_dirty_tracked, conflict_json, git_stdout, json_response, merge_session_core,
-    worktree_repo_and_branch, DaemonState, SessionMerge,
+    base_dirty_tracked, conflict_json, git_stdout, git_stdout_hooked, json_response,
+    merge_session_core, worktree_repo_and_branch, DaemonState, SessionMerge,
 };
 
 const PROMPT_IN_COMMIT: usize = 72;
@@ -259,7 +259,7 @@ pub(super) fn commit_message(
 
 /// Commit whatever the merge staged. `Ok(None)` when nothing is staged (an empty branch).
 fn commit_staged(root: &Path, subject: &str, body: &str) -> Result<Option<String>, String> {
-    let nothing_staged = std::process::Command::new("git")
+    let nothing_staged = forge_core::git_guard::command(false)
         .args([
             "-C",
             root.to_str().unwrap_or("."),
@@ -273,7 +273,7 @@ fn commit_staged(root: &Path, subject: &str, body: &str) -> Result<Option<String
     if nothing_staged {
         return Ok(None);
     }
-    git_stdout(root, &["commit", "-q", "-m", subject, "-m", body])?;
+    git_stdout_hooked(root, &["commit", "-q", "-m", subject, "-m", body])?;
     git_stdout(root, &["rev-parse", "HEAD"]).map(Some)
 }
 

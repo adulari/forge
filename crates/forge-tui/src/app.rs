@@ -450,6 +450,8 @@ pub struct App {
     pub history_overlay: crate::history_overlay::HistoryOverlay,
     /// `/ide` or its key asked for IDE mode; the host opens it on its next loop turn.
     pub ide_requested: bool,
+    /// Failed daemon starts on record (`daemon-failing.json`), shown as a chip on the statusline.
+    pub daemon_failing: Option<u32>,
     /// The "newer Forge available" card (`update_card.rs`), shown above the composer when idle.
     pub update_card: crate::update_card::UpdateCard,
     /// "This session keeps working in <repo> — move it there?" (`project_offer.rs`).
@@ -3738,6 +3740,7 @@ mod screen_select;
 #[cfg(test)]
 mod steer_esc_tests;
 pub use output_view::{page_file, OutputAction, OutputView};
+mod nav_labels;
 mod script_row;
 mod tool_cards;
 mod tool_groups;

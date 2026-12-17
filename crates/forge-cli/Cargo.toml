@@ -79,13 +79,13 @@ ed25519-dalek.workspace = true
 arboard = "3"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
 rustls = { version = "0.23", default-features = false, features = ["aws-lc-rs", "std"] }
-axum-server = { version = "0.8", features = ["tls-rustls"] }
+axum-server = { version = "0.9", features = ["tls-rustls"] }
 flate2 = "1.1.9"
 tar = "0.4.46"
 tempfile = "3"
 rcgen = { version = "0.14", default-features = false, features = ["crypto", "pem", "aws_lc_rs"] }
 rand = "0.10"
-mdns-sd = { version = "0.21", default-features = false }
+mdns-sd = { version = "0.22", default-features = false }
 # Actionable Web Push (docs/features/remote-control.md §2d): RFC 8291 aes128gcm payload
 # encryption + RFC 8292 VAPID JWTs, implemented on the audited RustCrypto stack (hkdf/hmac/
 # sha2/aes are already in the dependency tree via other crates; p256 + aes-gcm are the only
@@ -120,3 +120,4 @@ tokio = { workspace = true, features = ["test-util"] }
 rusqlite = { workspace = true }
 # In-memory secret_store for tests (resolver=2: does not leak into production builds).
 forge-config = { workspace = true, features = ["test-secrets"] }
+figment = { version = "0.10", features = ["toml"] }

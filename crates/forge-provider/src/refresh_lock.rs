@@ -14,6 +14,7 @@ pub(crate) struct RefreshFileLock {
     _file: std::fs::File,
 }
 
+#[cfg(unix)]
 const POLL: Duration = Duration::from_millis(50);
 
 /// Take the exclusive lock at `path`, waiting up to `timeout`. `None` means the lock could not be

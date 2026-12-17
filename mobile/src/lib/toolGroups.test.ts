@@ -312,3 +312,50 @@ describe("run-aware folding", () => {
     expect(collapsedCalls(group).map((c) => c.invocation.tool)).toEqual(["browser"]);
   });
 });
+
+describe("code navigation and rename calls", () => {
+  const lsp = (args: object) => JSON.stringify(args);
+
+  it("labels each lsp op with its symbol and location", () => {
+    const at = { path: "src/math.ts", line: 3, symbol: "add" };
+    expect(headline("lsp", lsp({ op: "definition", ...at }))).toBe("Definition of add · src/math.ts:3");
+    expect(headline("lsp", lsp({ op: "references", ...at }))).toBe("References to add · src/math.ts:3");
+    expect(headline("lsp", lsp({ op: "implementation", ...at, symbol: "Shape" }))).toBe("Implementations of Shape · src/math.ts:3");
+    expect(headline("lsp", lsp({ op: "hover", ...at }))).toBe("Type of add · src/math.ts:3");
+    expect(headline("lsp", lsp({ op: "symbols", path: "src/a.ts", symbol: "parse" }))).toBe('Symbols matching "parse"');
+    expect(headline("lsp", lsp({ op: "symbols", query: "parse" }))).toBe('Symbols matching "parse"');
+  });
+
+  it("never throws on missing or unknown lsp arguments", () => {
+    expect(headline("lsp", "{}")).toBe("lsp");
+    expect(headline("lsp", "not json")).toBe("lsp");
+    expect(headline("lsp", lsp({ op: "teleport", symbol: "add" }))).toBe("lsp");
+    expect(headline("lsp", lsp({ op: "definition" }))).toBe("Definition");
+    expect(headline("lsp", lsp({ op: "definition", symbol: "add" }))).toBe("Definition of add");
+    expect(headline("lsp", lsp({ op: "definition", path: "a.ts" }))).toBe("Definition · a.ts");
+    expect(headline("lsp", lsp({ op: "symbols" }))).toBe("Symbols");
+  });
+
+  it("counts lookups next to searches and names a single rename", () => {
+    const lookup = (op: string) => done("lsp", lsp({ op, path: "a.ts", line: 1, symbol: "f" }));
+    expect(text([done("grep", '{"pattern":"x"}'), lookup("definition"), lookup("hover")])).toBe(
+      "Searched for 1 pattern, ran 2 code lookups",
+    );
+    expect(text([lookup("definition")])).toBe("Ran 1 code lookup");
+    expect(text([failed("lsp", lsp({ op: "definition" }))])).toBe("Tried to run 1 code lookup");
+    expect(text([done("bogus", "{}"), done("lsp", "{}")])).toBe("Called bogus 1 time, ran 1 code lookup");
+  });
+
+  it("groups a rename with the edits as renamed symbols, not as a file", () => {
+    const rename = (symbol: string, new_name: string) => done("rename_symbol", lsp({ path: "src/a.ts", line: 2, symbol, new_name }));
+    expect(headline("rename_symbol", lsp({ path: "a.ts", line: 2, symbol: "add", new_name: "sum" }))).toBe("add -> sum");
+    expect(headline("rename_symbol", "{}")).toBe("rename_symbol");
+    expect(text([done("rename_symbol", "{}")])).toBe("Renamed 1 symbol");
+    expect(text([rename("add", "sum")])).toBe("Renamed add -> sum");
+    expect(text([edit("src/a.ts", 1, 1), rename("add", "sum"), rename("sub", "diff")])).toBe(
+      "Edited src/a.ts (+1 −1), renamed 2 symbols",
+    );
+    expect(text([{ ...rename("add", "sum"), name: "mcp__forge__rename_symbol" }])).toBe("Renamed add -> sum");
+    expect(text([failed("rename_symbol", lsp({ symbol: "add", new_name: "sum" }))])).toBe("Tried to rename add -> sum");
+  });
+});
