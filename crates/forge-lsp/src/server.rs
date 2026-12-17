@@ -854,10 +854,7 @@ mod tests {
     }
 
     #[cfg(unix)]
-    async fn wait_for_fixture_log(
-        log: &std::path::Path,
-        ready: impl Fn(&str) -> bool,
-    ) -> String {
+    async fn wait_for_fixture_log(log: &std::path::Path, ready: impl Fn(&str) -> bool) -> String {
         let deadline = tokio::time::Instant::now() + Duration::from_secs(3);
         loop {
             let sent = std::fs::read_to_string(log).unwrap_or_default();
