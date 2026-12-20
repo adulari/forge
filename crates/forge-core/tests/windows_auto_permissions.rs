@@ -38,7 +38,16 @@ fn windows_auto_permission_chains() {
             "{command}"
         );
     }
-    for command in ["ver && rm -rf target", "ver > ../outside.txt"] {
+    // The broker intentionally allows scratch writes anywhere under the OS temp
+    // directory, so a sibling of this tempfile is NOT an outside-write test.
+    // These hypothetical destinations are outside both the workspace and scratch;
+    // the broker only classifies the strings and never executes them.
+    let outside = if cfg!(windows) {
+        r"ver > C:\forge-auto-permission-outside-probe.txt"
+    } else {
+        "ver > /forge-auto-permission-outside-probe.txt"
+    };
+    for command in ["ver && rm -rf target", outside] {
         let (decision, verdict) = decide(command);
         assert_ne!(decision, PermissionDecision::Allow, "{command}");
         assert!(
