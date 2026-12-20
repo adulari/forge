@@ -3,9 +3,9 @@
 param([string]$InstallDir = 'D:\aiclis\forge')
 $ErrorActionPreference = 'Stop'
 $Repo = 'Trochez/forge'
-$Run = '50558454410'
+$Run = '50559478498'
 $Source = '8afa552d451b52068665cd9158a8fdcd32fff1d3'
-$WorkflowCommit = '538555ed3d297777ad3b250df4ae5290e28c3156'
+$WorkflowCommit = 'bcb91a4bdc8b3b2baa0389869f1762db5a8e4c1a'
 $Artifact = 'forge-windows-x64-turn-contract-8afa552'
 $Target = Join-Path $InstallDir 'forge.exe'
 if (-not (Test-Path -LiteralPath $Target -PathType Leaf)) { throw 'Existing installation not found' }
