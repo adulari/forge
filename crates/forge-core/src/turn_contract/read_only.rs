@@ -154,14 +154,17 @@ fn names_a_read_only_turn(lower: &str) -> bool {
     let stated = READ_ONLY_DIRECTIVES.iter().any(|phrase| {
         lower
             .match_indices(phrase)
-            .any(|(at, _)| !names_a_protected_thing(&lower[at + phrase.len()..]))
+            .any(|(at, _)| {
+                before_is_word_edge(lower, at)
+                    && word_prefix(&lower[at..], phrase)
+                        .is_some_and(|rest| !names_a_protected_thing(rest))
+            })
     });
     stated
         || lower.split(['\n', '.', '!', '?', ';']).any(|segment| {
             let segment = trim_directive_decoration(segment);
             READ_ONLY_ANCHORS.iter().any(|anchor| {
-                segment
-                    .strip_prefix(anchor)
+                word_prefix(segment, anchor)
                     .is_some_and(|rest| !names_a_protected_thing(rest))
             })
         })
@@ -196,3 +199,12 @@ pub(super) fn trim_directive_decoration(segment: &str) -> &str {
 #[cfg(test)]
 #[path = "read_only_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[test]
+fn read_only_directives_require_whole_word_boundaries() {
+    assert!(!explicitly_read_only("Fix the parser. Read-onlyness is incorrectly inferred."));
+    assert!(!explicitly_read_only("Fix the parser. This is read-onlyness detection."));
+    assert!(explicitly_read_only("Audit the parser. This is read-only."));
+    assert!(explicitly_read_only("Read-only: inspect the parser."));
+}
