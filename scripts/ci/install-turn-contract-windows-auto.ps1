@@ -3,10 +3,10 @@
 param([string]$InstallDir = 'D:\aiclis\forge')
 $ErrorActionPreference = 'Stop'
 $Repo = 'Trochez/forge'
-$Run = '50569836192'
-$Source = '9bddbed4eb7defc78f02fa91ed55b03c74365f65'
-$WorkflowCommit = '18230a890c9909912d2b3dba18d00e67a5bcdffc'
-$Artifact = 'forge-windows-x64-turn-contract-9bddbed'
+$Run = '50574295924'
+$Source = 'fc9e8745e79d557f76dfdbd29a1cf212324826bb'
+$WorkflowCommit = '9009c493684deafc69b92c70b14dc74d5ab28b18'
+$Artifact = 'forge-windows-x64-turn-contract-fc9e874'
 $Target = Join-Path $InstallDir 'forge.exe'
 if (-not (Test-Path -LiteralPath $Target -PathType Leaf)) { throw 'Existing installation not found' }
 $gh = (Get-Command gh.exe -ErrorAction Stop).Source
@@ -67,7 +67,7 @@ foreach ($case in $cases) {
     New-Item -ItemType Directory -Path $dir | Out-Null
     $marker = 'ACP_LIVE_' + $case.Name.ToUpperInvariant() + '_OK'
     $command = 'echo ' + $marker + '>>probe.txt && type probe.txt && ver'
-    $prompt = 'Use the native shell tool exactly once with this exact command: ' + $command + ' . Do not split the chain, retry, or use other tools. Report the observed marker and Windows version. If blocked report the error.'
+    $prompt = 'Use the native shell tool exactly once. Set its command field to the literal text between these delimiters: BEGIN_COMMAND ' + $command + ' END_COMMAND. Exclude the delimiters and their surrounding spaces. Do not split the chain, retry, or use other tools. Report observed marker and Windows version. If blocked report the error.'
     $arguments = 'run --model ' + $case.Model + ' --mode auto --output-format stream-json --max-turns 6 --max-budget-usd 0.10 --no-publish-to-fleet --no-session-persistence "' + $prompt + '"'
     $out = Join-Path $dir 'stdout.ndjson'
     $err = Join-Path $dir 'stderr.txt'
