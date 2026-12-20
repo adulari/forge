@@ -1,5 +1,9 @@
 # Turn contract: when a prompt makes the turn read-only
 
+[Español](turn-contract.es.md) · [Fork qualification](../releases/windows-shell-qualification.md)
+
+**Qualified fork correction:** directive matching uses whole-word boundaries rather than incidental substring matches. The explicit read-only contract and scoped prohibitions remain in effect; the regression covers both genuine read-only prompts and false positives in implementation requests.
+
 A turn can carry a one-line contract that is injected as a system message: read-only, planning
 only, or "this request requires an implementation". The read-only contract is the expensive one.
 It denies shell and every write for the whole turn, and the model is told to change nothing. When
