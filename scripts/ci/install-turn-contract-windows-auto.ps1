@@ -3,10 +3,10 @@
 param([string]$InstallDir = 'D:\aiclis\forge')
 $ErrorActionPreference = 'Stop'
 $Repo = 'Trochez/forge'
-$Run = '50574295924'
-$Source = 'fc9e8745e79d557f76dfdbd29a1cf212324826bb'
-$WorkflowCommit = '9009c493684deafc69b92c70b14dc74d5ab28b18'
-$Artifact = 'forge-windows-x64-turn-contract-fc9e874'
+$Run = '50575170434'
+$Source = 'be0e86d353e8cb5d8e2a6f42414b9281eefae6a6'
+$WorkflowCommit = 'dc5e57082d8009bcd7adfce16a63ed45b2d1bdd8'
+$Artifact = 'forge-windows-x64-turn-contract-be0e86d'
 $Target = Join-Path $InstallDir 'forge.exe'
 if (-not (Test-Path -LiteralPath $Target -PathType Leaf)) { throw 'Existing installation not found' }
 $gh = (Get-Command gh.exe -ErrorAction Stop).Source
