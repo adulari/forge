@@ -18,13 +18,13 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          ref: 9bddbed4eb7defc78f02fa91ed55b03c74365f65
+          ref: fc9e8745e79d557f76dfdbd29a1cf212324826bb
           persist-credentials: false
       - name: Verify Linux source and toolchain
         shell: bash
         run: |
           set -euo pipefail
-          test "$(git rev-parse HEAD)" = '9bddbed4eb7defc78f02fa91ed55b03c74365f65'
+          test "$(git rev-parse HEAD)" = 'fc9e8745e79d557f76dfdbd29a1cf212324826bb'
           rustc -Vv
           cargo -V
       - name: Turn contract regression suite
@@ -33,6 +33,7 @@ jobs:
           set -euo pipefail
           cargo test --locked -p forge-agent-core --lib turn_contract
           cargo test --locked -p forge-agent-core --lib windows_version_query_does_not_make_safe_chains_unknown
+          cargo test --locked -p forge-agent-core --test windows_auto_permissions
   windows:
     needs: regression
     runs-on: windows-latest
@@ -40,12 +41,12 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          ref: 9bddbed4eb7defc78f02fa91ed55b03c74365f65
+          ref: fc9e8745e79d557f76dfdbd29a1cf212324826bb
           persist-credentials: false
       - name: Verify source
         shell: pwsh
         run: |
-          if ((git rev-parse HEAD).Trim() -ne '9bddbed4eb7defc78f02fa91ed55b03c74365f65') { throw 'Wrong source' }
+          if ((git rev-parse HEAD).Trim() -ne 'fc9e8745e79d557f76dfdbd29a1cf212324826bb') { throw 'Wrong source' }
           if ([System.Runtime.InteropServices.RuntimeInformation]::OSArchitecture.ToString() -ne 'X64') { throw 'Wrong architecture' }
           rustc -Vv
           cargo -V
@@ -62,7 +63,7 @@ jobs:
       - name: Native Windows Auto-mode permission regression
         shell: pwsh
         run: |
-          cargo test --locked --release -p forge-agent-core --lib windows_version_query_does_not_make_safe_chains_unknown
+          cargo test --locked --release -p forge-agent-core --test windows_auto_permissions
           if ($LASTEXITCODE -ne 0) { throw 'Windows Auto-mode permission regression failed' }
       - name: Offline release process acceptance
         shell: pwsh
@@ -86,10 +87,10 @@ jobs:
           $sha=(Get-FileHash package/forge.exe -Algorithm SHA256).Hash.ToLowerInvariant()
           "$sha  forge.exe" | Set-Content -Encoding ascii package/SHA256SUMS.txt
           $lock=(Get-FileHash Cargo.lock -Algorithm SHA256).Hash.ToLowerInvariant()
-          [ordered]@{ commit='9bddbed4eb7defc78f02fa91ed55b03c74365f65'; tree=(git rev-parse 'HEAD^{tree}').Trim(); version=$version; sha256=$sha; cargo_lock_sha256=$lock; rustc=(rustc -V | Out-String).Trim(); cargo=(cargo -V | Out-String).Trim(); platform='windows-x64'; profile='release'; run_id=$env:GITHUB_RUN_ID; turn_contract_tests='PASS'; turn_contract_test_platform='linux'; windows_process_acceptance='PASS'; windows_auto_permission_regression='PASS' } | ConvertTo-Json | Set-Content -Encoding utf8 package/build-provenance.json
+          [ordered]@{ commit='fc9e8745e79d557f76dfdbd29a1cf212324826bb'; tree=(git rev-parse 'HEAD^{tree}').Trim(); version=$version; sha256=$sha; cargo_lock_sha256=$lock; rustc=(rustc -V | Out-String).Trim(); cargo=(cargo -V | Out-String).Trim(); platform='windows-x64'; profile='release'; run_id=$env:GITHUB_RUN_ID; turn_contract_tests='PASS'; turn_contract_test_platform='linux'; windows_process_acceptance='PASS'; windows_auto_permission_regression='PASS' } | ConvertTo-Json | Set-Content -Encoding utf8 package/build-provenance.json
       - uses: actions/upload-artifact@v4
         with:
-          name: forge-windows-x64-turn-contract-9bddbed
+          name: forge-windows-x64-turn-contract-fc9e874
           path: package/
           if-no-files-found: error
           retention-days: 30
