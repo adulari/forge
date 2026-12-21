@@ -38,7 +38,7 @@ libc.workspace = true
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["test-util"] }
-httpmock = "0.8"
+httpmock = "0.9"
 tempfile = "3"
 # In-memory secret_store for tests (resolver=2: does not leak into production builds).
 forge-config = { workspace = true, features = ["test-secrets"] }
