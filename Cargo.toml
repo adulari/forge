@@ -93,7 +93,7 @@ tokio-tungstenite = "0.30"
 qrcode = { version = "0.15", default-features = false }
 # Cross-platform hardware probe (total RAM, CPU cores) to recommend a local-LLM size. default
 # off + only the components we read, to keep the dep light.
-sysinfo = { version = "0.39", default-features = false, features = ["system"] }
+sysinfo = { version = "0.40", default-features = false, features = ["system"] }
 # Forge Anywhere's public, audited end-to-end encryption stack. These primitives remain in the
 # protocol crate so the hosted service can independently implement the published wire format.
 chacha20poly1305 = "0.11"
