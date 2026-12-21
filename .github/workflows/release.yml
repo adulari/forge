@@ -112,7 +112,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@4cda84d5c5c54efe2404f9d843567869ab1699d4
         with:
           toolchain: ${{ steps.toolchain.outputs.channel }}
-      - uses: Swatinem/rust-cache@eedcf2fb1c22f010a0eb66b92f378c110977f266
+      - uses: Swatinem/rust-cache@df37377b3192c40600c03a34012e0a8131f55926
         with:
           key: assets-dev-${{ steps.toolchain.outputs.channel }}
           add-job-id-key: false
@@ -205,7 +205,7 @@ jobs:
       # environment half of the hash no longer churns with the runner image's preinstalled rustc,
       # which was the original reason for turning it off. release-cache-keepalive.yml restores the
       # same prefix so GitHub's 7-day eviction never fires.
-      - uses: Swatinem/rust-cache@eedcf2fb1c22f010a0eb66b92f378c110977f266
+      - uses: Swatinem/rust-cache@df37377b3192c40600c03a34012e0a8131f55926
         with:
           key: ${{ matrix.target }}-${{ steps.toolchain.outputs.channel }}
           add-job-id-key: false
