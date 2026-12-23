@@ -26,6 +26,8 @@ use crate::{Presenter, PresenterEvent};
 mod external;
 mod keymap;
 mod leader;
+#[cfg(windows)]
+mod windows_paste;
 mod suspend;
 pub use external::{edit_in_external_editor, external_editor_command, run_editor_on};
 
@@ -338,6 +340,8 @@ pub struct Tui {
     /// The leader key and key sequences in progress. Behind a lock because input is polled
     /// through `&self`.
     leader: std::sync::Mutex<leader::Leader>,
+    #[cfg(windows)]
+    paste_input: std::sync::Mutex<windows_paste::Input>,
 }
 
 /// Set while a full-screen (alternate-screen) TUI is active, so the panic hook knows to leave the
@@ -469,6 +473,8 @@ impl Tui {
             leader: std::sync::Mutex::new(leader::Leader::new(&keybinds)),
             keybinds,
             modal_surface_open: false,
+            #[cfg(windows)]
+            paste_input: std::sync::Mutex::new(windows_paste::Input::default()),
         })
     }
 
@@ -584,6 +590,10 @@ impl Tui {
     /// a fixed sleep in the render loop so a keystroke is not left queued for the rest of a frame.
     /// The event itself is left for [`Tui::poll_event`].
     pub async fn wait_for_input(&self, timeout: Duration) {
+        #[cfg(windows)]
+        if self.paste_input.lock().is_ok_and(|input| input.has_pending()) {
+            return;
+        }
         let _ = tokio::task::spawn_blocking(move || event::poll(timeout)).await;
     }
 
@@ -595,10 +605,22 @@ impl Tui {
                 return Ok(Some(InputEvent::Key(KeyKind::Pending)));
             }
         }
-        if !event::poll(Duration::from_millis(0))? {
+        #[cfg(windows)]
+        let next = self
+            .paste_input
+            .lock()
+            .map_err(|_| io::Error::other("terminal input lock poisoned"))?
+            .next()?;
+        #[cfg(not(windows))]
+        let next = if event::poll(Duration::ZERO)? {
+            Some(event::read()?)
+        } else {
+            None
+        };
+        let Some(next) = next else {
             return Ok(None);
-        }
-        match event::read()? {
+        };
+        match next {
             Event::Paste(s) => return Ok(Some(InputEvent::Paste(s))),
             Event::FocusGained => return Ok(Some(InputEvent::Focus(true))),
             Event::FocusLost => return Ok(Some(InputEvent::Focus(false))),
