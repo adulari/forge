@@ -64,6 +64,7 @@ Si usas Codex Desktop y falla un MCP `node_repl` después de una actualización,
 | Inicio y solución de problemas | [Guía rápida](docs/quickstart.es.md) | [Quick setup](docs/quickstart.md) |
 | Shell, permisos, contrato de turno, MCP y certificación | [Guía técnica del fork](docs/releases/windows-shell-qualification.es.md) | [Qualification guide](docs/releases/windows-shell-qualification.md) |
 | Contrato de turno | [Explicación](docs/features/turn-contract.es.md) | [Turn contract](docs/features/turn-contract.md) |
+| Persistencia del último modelo y visualización al iniciar | [Guía en español](docs/features/remembered-model.es.md) | [Remembered model](docs/features/remembered-model.md) |
 | Historial de cambios del fork | [Notas de revisión](docs/releases/windows-shell-qualification.es.md) | [Changelog](CHANGELOG.md) |
 | Referencia completa y especificaciones upstream | [Índice original (inglés)](README.md#documentation) | [Documentation index](README.md#documentation) |
 
