@@ -63,7 +63,7 @@ jobs:
       - name: Windows multiline paste regression
         shell: pwsh
         run: |
-          cargo test --locked -p forge-tui --lib windows_paste
+          cargo test --locked -p forge-agent-tui --lib windows_paste
           if ($LASTEXITCODE -ne 0) { throw 'Windows paste regression failed' }
       - name: Native Windows Auto-mode permission regression
         shell: pwsh
