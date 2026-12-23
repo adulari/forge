@@ -7,3 +7,5 @@ An existing resumed session retains its historical pin, including an unpinned Me
 The preference is stored independently of conversation history and provider credentials. Existing databases start with no remembered preference; choose a model once to initialize it. This behavior applies when sessions share the same Forge database; isolated databases have independent preferences.
 
 The preference does not guarantee provider availability or override disabled-model controls, permissions, or pre-switch hooks.
+
+The terminal UI initializes its model indicator from the effective session pin before the first turn. This includes a remembered model on a fresh `forge` or `forge chat`, an explicit `--model` override, and a resumed session's own historical pin. A missing or Mesh preference does not display a false pinned model. The indicator is a view of session routing state, not a separate preference write. Multi-model pin sets continue to follow their normal mesh/routing display behavior.
