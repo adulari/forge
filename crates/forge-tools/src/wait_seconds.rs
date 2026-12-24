@@ -19,7 +19,9 @@ pub struct WaitSecondsTool;
 
 fn requested_duration(args: &Value) -> Result<Duration, ToolError> {
     let Some(object) = args.as_object() else {
-        return Err(ToolError::BadArgs("expected { seconds: integer }".to_string()));
+        return Err(ToolError::BadArgs(
+            "expected { seconds: integer }".to_string(),
+        ));
     };
     if object.len() != 1 {
         return Err(ToolError::BadArgs(
