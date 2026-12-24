@@ -483,3 +483,32 @@ finishes, and conflicts are reported in its result. A child in `plan` temper is 
   schema: bridged models, or a failover to one) or `error`. Over 64 KB the largest `data` is cut to 1 KB.
   A blocking `subagent_stop` hook adds its reason to `notes`, so the result stays valid JSON.
 - The Bridge parent (`forge mcp-serve`) does not advertise `output_schema` yet, and detached children ignore it.
+
+## Explicit model selection per delegated agent
+
+Each entry in the native `spawn_agents` tool may optionally include `model`, using
+Forge's provider-qualified `provider::model` identifier. This allows concurrent
+children to use different OmniRoute models without changing the director's model
+or global remembered model preference.
+
+```json
+{
+  "agents": [
+    {"agent": "general-purpose", "task": "Implement the feature", "model": "omniroute::martllm/openai/gpt-oss-120b"},
+    {"agent": "explore", "task": "Review the approach", "model": "omniroute::martllm/qwen/qwen-3-8-27b"}
+  ]
+}
+```
+
+An explicit `model` has priority over an agent definition's pinned model and
+an inherited session/router pin. It reuses Forge's strict child-model pin:
+no automatic cross-model fallback. Missing `model` preserves the prior agent
+configuration and routing behavior. Invalid identifiers (including an empty,
+unqualified, or non-string `model`) reject the request before a batch starts.
+The same request-resolution path is used for blocking, detached, and nested
+subagents; detached admission reports the selected model.
+
+The identifier is validated for **shape**, not provider availability. A correctly
+formatted but unavailable model may still fail at inference time; validate the
+configured provider and model separately. This feature does not introduce
+per-role defaults, a new configuration key, or an automatic credential setup.
