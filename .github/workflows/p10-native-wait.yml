@@ -6,6 +6,7 @@ on:
       - 'crates/forge-tools/src/wait_seconds.rs'
       - 'crates/forge-tools/src/lib.rs'
       - 'crates/forge-core/src/tests/control_tools.rs'
+      - 'crates/forge-core/src/tool_dispatch.rs'
       - 'crates/forge-core/src/turn_contract.rs'
       - '.github/workflows/p10-native-wait.yml'
   push:
