@@ -1,7 +1,7 @@
 name: Subagent model routing candidate qualification
 on:
   push:
-    branches: [feat/subagent-model-routing]
+    branches: [main, feat/subagent-model-routing]
     paths:
       - '**'
   workflow_dispatch:
