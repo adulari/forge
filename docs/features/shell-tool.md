@@ -1,5 +1,7 @@
 # Feature Spec: Shell / Bash Execution Tool
 
+> **Implemented fork qualification (Windows x64):** in Auto mode, argument-free CMD `ver` is known-safe after normal risk checks, including within otherwise safe command chains. The default Windows native shell is CMD; this does not disable approvals for other commands or change a custom shell. See the [qualified build, installation and troubleshooting guide](../releases/windows-shell-qualification.md) ([Español](../releases/windows-shell-qualification.es.md)). The rest of this document preserves the historical design spec.
+
 Status: Draft
 Author: design pass (feature-design)
 Depends on: `docs/features/fix-permission-rules.md` (fine-grained per-command allow/ask/deny rules — referenced, not yet written)

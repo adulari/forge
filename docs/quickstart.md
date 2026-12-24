@@ -1,5 +1,7 @@
 # Forge — Quick Setup Guide
 
+[Español](quickstart.es.md) · [Qualified Windows build of the fork](releases/windows-shell-qualification.md)
+
 Get from zero to your first AI coding session in about 5 minutes.
 No credit card required — Forge works great on free provider tiers.
 
@@ -13,6 +15,8 @@ curl -fsSL https://raw.githubusercontent.com/Adulari/forge/main/install.sh | sh
 ```
 
 **Windows (PowerShell):**
+
+For the Trochez fork's certified Windows Auto-mode shell and turn-contract changes, [use the pinned fork guide](releases/windows-shell-qualification.md) rather than assuming the official installer below includes the fork patch.
 ```powershell
 irm https://raw.githubusercontent.com/Adulari/forge/main/install.ps1 | iex
 ```
@@ -197,6 +201,8 @@ Once you're comfortable with the basics:
 ---
 
 ## Troubleshooting
+
+**Windows shell permission failure or obsolete MCP command:** distinguish the turn contract, Auto permission broker and native process launch. See the [Windows qualification and troubleshooting guide](releases/windows-shell-qualification.md#use-and-troubleshoot) ([Español](releases/windows-shell-qualification.es.md#uso-y-diagnóstico)). Go is required only by projects that use it, not by Forge itself.
 
 **`forge: command not found`**
 Add `~/.local/bin` to your PATH:

@@ -64,6 +64,8 @@ Architecture decisions live in `docs/architecture/` (ADRs under `decisions/`); d
 
 ## Local checks (run before every push)
 
+**Fork Windows shell qualification:** run `cargo test --locked --release -p forge-agent-core --test windows_auto_permissions` on native Windows. This integration target avoids unrelated Unix-only unit-test fixtures. Linux runs `cargo test --locked -p forge-agent-core --lib turn_contract` and the corresponding Auto-mode regression; see [the exact CI and qualification procedure](docs/releases/windows-shell-qualification.md) ([Español](docs/releases/windows-shell-qualification.es.md)).
+
 These are the root-workspace checks run by CI:
 
 ```bash

@@ -311,6 +311,8 @@ request-time error names the exact `--enable` command. Docs: docs/features/provi
 
 ## Shell tool: Windows execution (fixed) — denylist OS-awareness (fixed)
 
+**Fork follow-up (qualified):** Windows Auto previously treated an otherwise harmless compound command containing `ver` as unknown, so an unusable classifier reply could produce a headless permission denial. The fork recognizes bare `ver` deterministically after normal risk checks. Two live models passed the exact chain with no denial; unknown and risky commands still require the normal review. A stale Codex desktop `node_repl` registration is a separate local configuration issue. See [Windows qualification and troubleshooting](releases/windows-shell-qualification.md) ([Español](releases/windows-shell-qualification.es.md)).
+
 **Was:** the `shell` tool ran `sh -c <command>`, which doesn't exist on Windows, so shell
 commands wouldn't run there at all.
 

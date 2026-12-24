@@ -274,6 +274,12 @@ pub(super) fn segment_is_known_safe(segment: &str) -> bool {
     if cmd_word.starts_with('>') || cmd_word.chars().all(|c| c.is_ascii_digit()) {
         return true;
     }
+    // CMD's built-in version query has no side effects. Windows' default shell is
+    // CMD, so a bare, argument-free VER must not make an otherwise safe chain
+    // depend on the model classifier. Do not trust path-qualified lookalikes.
+    if cfg!(windows) && cmd_word.eq_ignore_ascii_case("ver") && rest.is_empty() {
+        return true;
+    }
     let Some(cmd) = system_command_name(cmd_word) else {
         return false;
     };
@@ -411,6 +417,38 @@ mod tests {
         assert!(!segment_is_known_safe("./ls"));
         assert!(!segment_is_known_safe("/tmp/x/git status"));
         assert!(!segment_is_known_safe("$CMD --flag"));
+    }
+
+    #[test]
+    fn windows_version_query_does_not_make_safe_chains_unknown() {
+        use super::super::auto::{shell_verdict, AutoVerdict};
+
+        assert_eq!(segment_is_known_safe("ver"), cfg!(windows));
+        assert_eq!(segment_is_known_safe("VER"), cfg!(windows));
+        assert!(!segment_is_known_safe("./ver"));
+        assert!(!segment_is_known_safe("ver --unexpected"));
+        let expected = if cfg!(windows) {
+            AutoVerdict::Safe
+        } else {
+            AutoVerdict::Unknown
+        };
+        assert_eq!(shell_verdict("type probe.txt && ver", None), expected);
+        assert_eq!(
+            shell_verdict("echo ACP_LIVE_OK>>probe.txt && type probe.txt && ver", None),
+            expected
+        );
+        assert_eq!(
+            shell_verdict("ver && ./unrecognised-script", None),
+            AutoVerdict::Unknown
+        );
+        assert!(matches!(
+            shell_verdict("ver && rm -rf target", None),
+            AutoVerdict::Risky(_)
+        ));
+        assert!(matches!(
+            shell_verdict("ver > ../outside.txt", None),
+            AutoVerdict::Risky(_)
+        ));
     }
 
     #[test]
