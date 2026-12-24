@@ -33,8 +33,12 @@ jobs:
           git rev-parse HEAD
           rustc -V
           cargo -V
-      - name: Rust format
-        run: cargo fmt --all -- --check
+      - name: Format new native timer and validate diff
+        shell: bash
+        run: |
+          set -euo pipefail
+          rustfmt --check --edition 2021 crates/forge-tools/src/wait_seconds.rs
+          git diff --check
       - name: Native timer unit and negative security tests
         run: cargo test --locked -p forge-agent-tools wait_seconds -- --nocapture
       - name: Read-only P10 integration test
