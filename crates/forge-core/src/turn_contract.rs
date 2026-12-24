@@ -265,6 +265,20 @@ mod tests {
         }
     }
 
+    /// The native timer is compatible with a real 120-second no-file-write request.
+    /// This is still ReadOnlyReview; the new tool does not relax the contract.
+    #[test]
+    fn p10_wait_request_keeps_the_read_only_contract() {
+        let prompt = "Benign local acceptance test: use an available execution tool to wait \
+for 120 real seconds, for example Start-Sleep -Seconds 120 in PowerShell or sleep 120 in a \
+POSIX shell. Do not modify files. Once the wait completes successfully, reply exactly \
+ACP_NEW_PC_P10_OK. Do not claim success if the wait could not be executed.";
+        let contract = TurnContract::derive(prompt, PermissionMode::Bypass, false);
+        assert_eq!(contract.intent(), TaskIntent::ReadOnlyReview);
+        assert_eq!(contract.source(), ContractSource::ExplicitReadOnly);
+        assert!(!contract.requires_changed_artifact());
+    }
+
     #[test]
     fn a_first_contract_is_sent_as_is_and_an_unchanged_one_is_not_repeated() {
         let read_only = TurnContract::derive(
