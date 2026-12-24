@@ -279,15 +279,25 @@ pub fn parse_requests(
                         !provider.is_empty()
                             && !model.is_empty()
                             && !model.contains("::")
-                            && provider.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+                            && provider
+                                .chars()
+                                .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
                             && !model.chars().any(char::is_control)
                     });
                 if !valid {
-                    return Err(format!("invalid `model` for agent {}: expected a provider-qualified `provider::model` identifier (max 256 characters)", out.len() + 1));
+                    return Err(format!(
+                        "invalid `model` for agent {}: expected a provider-qualified `provider::model` identifier (max 256 characters)",
+                        out.len() + 1
+                    ));
                 }
                 Some(value.to_string())
             }
-            Some(_) => return Err(format!("invalid `model` for agent {}: expected a string", out.len() + 1)),
+            Some(_) => {
+                return Err(format!(
+                    "invalid `model` for agent {}: expected a string",
+                    out.len() + 1
+                ));
+            }
         };
         let output_schema = entry
             .get("output_schema")
