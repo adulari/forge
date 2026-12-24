@@ -50,9 +50,9 @@ pub fn spawn_agents_spec(max_agents: usize) -> ToolSpec {
              share context and are faster. Up to {max_agents} agents per call. Each agent has the \
              tools its `agent` type lists (see below; omitting `agent` gives general-purpose, with \
              every tool) under your own permission mode, and returns a concise result. Returns all results, labeled. \
-             Optionally set an agent's `model` to an exact provider-qualified model id (e.g. \ 
-             `omniroute::martllm/openai/gpt-oss-120b`) to override its type or inherited \ 
-             model pin. Explicit pins are strict: no automatic cross-model fallback. \ 
+             Optionally set an agent's `model` to an exact provider-qualified model id (e.g. \
+             `omniroute::martllm/openai/gpt-oss-120b`) to override its type or inherited \
+             model pin. Explicit pins are strict: no automatic cross-model fallback. \
              Set `detached: true` to admit the agents WITHOUT waiting: the call returns \
              immediately with each child's id/name/model, the children keep running in the \
              background, and their results are delivered as a labeled message the next time you \
