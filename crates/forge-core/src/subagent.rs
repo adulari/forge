@@ -1120,6 +1120,61 @@ mod tests {
     }
 
     #[test]
+    fn explicit_subagent_models_are_parsed_and_resolved_independently() {
+        let args = json!({"agents": [
+            {"agent": "reviewer", "task": "review", "model": "omniroute::martllm/openai/gpt-oss-120b"},
+            {"task": "implement", "model": "omniroute::martllm/qwen/qwen-3-8-27b"},
+            {"task": "legacy"}
+        ]});
+        let reqs = parse_requests(&args, 8).unwrap();
+        let mut agents = HashMap::new();
+        agents.insert("reviewer".into(), AgentDef {
+            name: "reviewer".into(),
+            pinned_model: Some("agent-type::default".into()),
+            ..Default::default()
+        });
+        assert_eq!(reqs[0].model.as_deref(), Some("omniroute::martllm/openai/gpt-oss-120b"));
+        assert_eq!(resolve(&reqs[0], &agents).pinned_model, reqs[0].model);
+        assert_eq!(resolve(&reqs[1], &agents).pinned_model, reqs[1].model);
+        assert_eq!(reqs[2].model, None);
+        assert_eq!(resolve(&reqs[2], &agents).pinned_model, None);
+        assert_eq!(
+            resolve(&AgentRequest { agent: "reviewer".into(), task: "legacy".into(), ..Default::default() }, &agents).pinned_model.as_deref(),
+            Some("agent-type::default")
+        );
+    }
+
+    #[test]
+    fn invalid_explicit_models_are_rejected_before_any_child_is_created() {
+        for model in [json!(""), json!("unqualified"), json!("::empty"), json!("p::"), json!("p::a b"), json!("p::x::y"), json!(42), json!({})] {
+            let input = json!({"agents": [
+                {"task": "valid", "model": "omniroute::martllm/openai/gpt-oss-120b"},
+                {"task": "invalid", "model": model}
+            ]});
+            assert!(parse_requests(&input, 8).unwrap_err().contains("agent 2"));
+        }
+        let spec = spawn_agents_spec(8);
+        assert_eq!(spec.schema["properties"]["agents"]["items"]["properties"]["model"]["type"], "string");
+    }
+
+    #[tokio::test]
+    async fn delegated_model_overrides_inherited_pin_without_fallback() {
+        let router: Arc<dyn Router> = Arc::new(PinnedAwareRouter {
+            pinned: None,
+            mesh_model: "mesh::model".into(),
+            mesh_fallbacks: vec!["mesh::fallback".into()],
+        });
+        let ctx = ctx_with_pin(Arc::clone(&router), Some(vec!["parent::model".into()]), true);
+        let request = parse_requests(&json!({"agents":[{"task":"work","model":"omniroute::martllm/openai/gpt-oss-120b"}]}), 8).unwrap().remove(0);
+        let resolved = resolve(&request, &HashMap::new());
+        let decision = route_child(&ctx, &resolved, BudgetState::default()).await;
+        assert_eq!(decision.model, "omniroute::martllm/openai/gpt-oss-120b");
+        assert!(decision.pinned);
+        assert!(decision.fallbacks.is_empty());
+        assert_eq!(ctx.effective_pin.as_deref(), Some(["parent::model".to_string()].as_slice()));
+    }
+
+    #[test]
     fn parse_requests_caps_at_max_agents() {
         let agents: Vec<_> = (0..20).map(|i| json!({"task": format!("t{i}")})).collect();
         let err = parse_requests(&json!({ "agents": agents }), 3).unwrap_err();
