@@ -840,15 +840,29 @@ mod tests {
         let replay = dir.join("replay");
         let log = dir.join("log");
         std::fs::write(&replay, bytes).unwrap();
-        let script = format!(
-            "cat {}; cat <&0 >{} & exec sleep 30",
-            replay.display(),
-            log.display()
-        );
-        let server = LspServer::spawn("/bin/sh", &["-c".to_string(), script])
-            .await
-            .unwrap();
+        // A foreground reader keeps stdin; the shell must keep stdout open until
+        // the reader exits, so a quiet server can time out instead of reporting EOF.
+        let args = [
+            "-c".to_string(),
+            "cat \"$1\"; cat >\"$2\"; exit $?".to_string(),
+            "fixture".to_string(),
+            replay.display().to_string(),
+            log.display().to_string(),
+        ];
+        let server = LspServer::spawn("/bin/sh", &args).await.unwrap();
         (server, log)
+    }
+
+    #[cfg(unix)]
+    async fn wait_for_fixture_log(log: &std::path::Path, ready: impl Fn(&str) -> bool) -> String {
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(3);
+        loop {
+            let sent = std::fs::read_to_string(log).unwrap_or_default();
+            if ready(&sent) || tokio::time::Instant::now() >= deadline {
+                return sent;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
     }
 
     #[cfg(unix)]
@@ -870,8 +884,10 @@ mod tests {
             .unwrap();
         assert_eq!(result, json!({"ok": true}));
         assert!(server.is_indexing());
-        tokio::time::sleep(Duration::from_millis(200)).await;
-        let sent = std::fs::read_to_string(log).unwrap();
+        let sent = wait_for_fixture_log(&log, |sent| {
+            sent.contains(r#""id":7,"jsonrpc":"2.0","result":[null,null]"#)
+        })
+        .await;
         assert!(
             sent.contains(r#""method":"textDocument/definition""#),
             "{sent}"
@@ -893,8 +909,10 @@ mod tests {
             .await
             .unwrap_err();
         assert!(matches!(error, NavError::TimedOut), "{error:?}");
-        tokio::time::sleep(Duration::from_millis(200)).await;
-        let sent = std::fs::read_to_string(log).unwrap();
+        let sent = wait_for_fixture_log(&log, |sent| {
+            sent.contains(r#""method":"$/cancelRequest","params":{"id":1}"#)
+        })
+        .await;
         assert!(
             sent.contains(r#""method":"$/cancelRequest","params":{"id":1}"#),
             "{sent}"
@@ -917,8 +935,12 @@ mod tests {
         std::fs::write(&b, "two").unwrap();
         std::fs::remove_file(&c).unwrap();
         server.resync_from_disk().await.unwrap();
-        tokio::time::sleep(Duration::from_millis(200)).await;
-        let sent = std::fs::read_to_string(log).unwrap();
+        let sent = wait_for_fixture_log(&log, |sent| {
+            sent.matches("textDocument/didOpen").count() >= 3
+                && sent.contains("textDocument/didChange")
+                && sent.contains("textDocument/didClose")
+        })
+        .await;
         assert_eq!(sent.matches("textDocument/didOpen").count(), 3, "{sent}");
         assert_eq!(sent.matches("textDocument/didChange").count(), 1, "{sent}");
         assert!(sent.contains(&format!("file://{}", b.display())));

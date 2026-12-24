@@ -664,7 +664,16 @@ fn an_unlinked_transcript_is_open_when_a_claude_runs_in_the_directory_it_records
         .current_dir(work.path())
         .spawn()
         .unwrap();
-    let why = claude_open_reason(&store, &path, "abc");
+    // The child may still be the launching shell when spawn() returns. Wait for
+    // the real process detector to observe the fixture, not an assumed delay.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+    let why = loop {
+        let why = claude_open_reason(&store, &path, "abc");
+        if why.is_some() || std::time::Instant::now() >= deadline {
+            break why;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    };
     let _ = claude.kill();
     let _ = claude.wait();
     assert!(why.is_some(), "written just now, claude running in {cwd}");

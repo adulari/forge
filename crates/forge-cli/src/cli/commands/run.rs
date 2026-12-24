@@ -176,6 +176,94 @@ pub(crate) fn seed_subscription_stats(session: &Session, bstats: &bridge_stats::
     }
 }
 
+/// Why an already-selected model is pinned at TUI startup. The backend's effective
+/// session pin is authoritative; command-line arguments alone are not (fresh sessions
+/// can inherit the database-wide preference, while resumed sessions keep their pin).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum StartupPinOrigin {
+    Explicit,
+    Resumed,
+    Remembered,
+}
+
+/// Populate the TUI's initial model status from the *constructed session*, not from
+/// the optional --model flag. The session startup path already restores the persisted
+/// preference; without this event the fresh composer misleadingly displays Mesh
+/// until the first turn even though the backend is pinned to the remembered model.
+fn startup_pinned_routing(
+    pinned: Option<&[String]>,
+    origin: StartupPinOrigin,
+) -> Option<forge_tui::PresenterEvent> {
+    let [model] = pinned? else {
+        return None;
+    };
+    if !model.contains("::") {
+        return None;
+    }
+    let rationale = match origin {
+        StartupPinOrigin::Explicit => "pinned by --model",
+        StartupPinOrigin::Resumed => "restored session model",
+        StartupPinOrigin::Remembered => "remembered model selection",
+    };
+    Some(forge_tui::PresenterEvent::Routing {
+        tier: "pinned".to_string(),
+        model: model.clone(),
+        rationale: rationale.to_string(),
+        effort: None,
+    })
+}
+
+#[cfg(test)]
+mod startup_pinned_routing_tests {
+    use super::{startup_pinned_routing, StartupPinOrigin};
+    use forge_tui::PresenterEvent;
+
+    #[test]
+    fn remembered_pin_is_visible_before_the_first_turn() {
+        let models = vec!["omniroute::martllm/qwen/qwen-3-8-27b".to_string()];
+        let Some(PresenterEvent::Routing {
+            tier,
+            model,
+            rationale,
+            effort,
+        }) = startup_pinned_routing(Some(&models), StartupPinOrigin::Remembered)
+        else {
+            panic!("remembered model must initialize TUI routing status");
+        };
+        assert_eq!(tier, "pinned");
+        assert_eq!(model, models[0]);
+        assert_eq!(rationale, "remembered model selection");
+        assert_eq!(effort, None);
+    }
+
+    #[test]
+    fn explicit_and_resumed_pins_keep_correct_provenance() {
+        let models = vec!["omniroute::martllm/openai/gpt-oss-120b".to_string()];
+        for (origin, expected) in [
+            (StartupPinOrigin::Explicit, "pinned by --model"),
+            (StartupPinOrigin::Resumed, "restored session model"),
+        ] {
+            let Some(PresenterEvent::Routing { model, rationale, .. }) =
+                startup_pinned_routing(Some(&models), origin)
+            else {
+                panic!("effective model pin must be shown");
+            };
+            assert_eq!(model, models[0]);
+            assert_eq!(rationale, expected);
+        }
+    }
+
+    #[test]
+    fn mesh_and_pin_sets_are_not_misreported_as_single_models() {
+        assert!(startup_pinned_routing(None, StartupPinOrigin::Remembered).is_none());
+        assert!(startup_pinned_routing(
+            Some(&["provider::a".into(), "provider::b".into()]),
+            StartupPinOrigin::Remembered,
+        )
+        .is_none());
+    }
+}
+
 /// Populate the usage overlay from the shared, normalized quota store. `pacing` is the router's
 /// own per-provider verdict (`Store::subscription_pacing`), quoted rather than re-derived so the
 /// overlay and `forge mesh` agree on whether a window is over pace.
@@ -552,7 +640,13 @@ pub(crate) async fn run_chat_tui(
         app.loading = Some("starting session…");
         tui.draw(&app);
         crate::startup_trace::mark("first frame drawn");
-        let pin_for_status = pin.clone();
+        let pin_origin = if pin.is_some() {
+            StartupPinOrigin::Explicit
+        } else if resume_id.is_some() {
+            StartupPinOrigin::Resumed
+        } else {
+            StartupPinOrigin::Remembered
+        };
         let build = build_session_with(
             Box::new(ChannelPresenter::new(tx)),
             mock,
@@ -588,13 +682,8 @@ pub(crate) async fn run_chat_tui(
         };
         app.loading = None;
         crate::startup_trace::mark("session built");
-        if let Some(pinned) = pin_for_status.filter(|p| p.contains("::") && !p.contains(',')) {
-            app.apply(forge_tui::PresenterEvent::Routing {
-                tier: "pinned".to_string(),
-                model: forge_provider::normalize_model_id(&pinned).into_owned(),
-                rationale: "pinned by --model".to_string(),
-                effort: None,
-            });
+        if let Some(event) = startup_pinned_routing(session.pinned_model(), pin_origin) {
+            app.apply(event);
         }
         session
     };

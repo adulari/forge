@@ -6,7 +6,15 @@
 use super::*;
 
 fn home() -> String {
-    std::env::var("HOME").unwrap_or_else(|_| "/home/u".into())
+    std::env::var("HOME")
+        .ok()
+        .filter(|home| !home.is_empty())
+        .or_else(|| {
+            std::env::var("USERPROFILE")
+                .ok()
+                .filter(|home| !home.is_empty())
+        })
+        .expect("a home directory is required for this fixture")
 }
 
 fn start(app: &mut App, name: &str, args: &str) {

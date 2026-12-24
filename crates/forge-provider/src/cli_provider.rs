@@ -2821,6 +2821,7 @@ fn finish_persistent_turn(binary: &str, turn: TurnData) -> Result<ModelResponse,
 mod images;
 mod live;
 mod prewarm;
+#[cfg(unix)]
 mod proc_tree;
 use live::*;
 

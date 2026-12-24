@@ -1,0 +1,101 @@
+name: Turn contract cross-platform qualification
+on:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/turn-contract-windows.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+env:
+  CARGO_BUILD_JOBS: "2"
+  CARGO_PROFILE_DEV_DEBUG: "0"
+  CARGO_PROFILE_TEST_DEBUG: "0"
+jobs:
+  regression:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: cf1910ea8ef25b007315055ee955cbcac0465fc4
+          persist-credentials: false
+      - name: Verify Linux source and toolchain
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = 'cf1910ea8ef25b007315055ee955cbcac0465fc4'
+          rustc -Vv
+          cargo -V
+      - name: Turn contract regression suite
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo test --locked -p forge-agent-core --lib turn_contract
+          cargo test --locked -p forge-agent-core --lib windows_version_query_does_not_make_safe_chains_unknown
+          cargo test --locked -p forge-agent-core --test windows_auto_permissions
+  windows:
+    needs: regression
+    runs-on: windows-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: cf1910ea8ef25b007315055ee955cbcac0465fc4
+          persist-credentials: false
+      - name: Verify source
+        shell: pwsh
+        run: |
+          if ((git rev-parse HEAD).Trim() -ne 'cf1910ea8ef25b007315055ee955cbcac0465fc4') { throw 'Wrong source' }
+          if ([System.Runtime.InteropServices.RuntimeInformation]::OSArchitecture.ToString() -ne 'X64') { throw 'Wrong architecture' }
+          rustc -Vv
+          cargo -V
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: c455c986cf2853ed0855c327ed465acb27216b4c
+          path: fixture-source
+          persist-credentials: false
+      - name: Locked Windows release
+        shell: pwsh
+        run: |
+          cargo build --locked --release --bin forge
+          if ($LASTEXITCODE -ne 0) { throw 'Build failed' }
+      - name: Windows multiline paste regression
+        shell: pwsh
+        run: |
+          cargo test --locked -p forge-agent-tui --lib windows_paste
+          if ($LASTEXITCODE -ne 0) { throw 'Windows paste regression failed' }
+      - name: Native Windows Auto-mode permission regression
+        shell: pwsh
+        run: |
+          cargo test --locked --release -p forge-agent-core --test windows_auto_permissions
+          if ($LASTEXITCODE -ne 0) { throw 'Windows Auto-mode permission regression failed' }
+      - name: Offline release process acceptance
+        shell: pwsh
+        run: |
+          if ((git -C fixture-source rev-parse HEAD).Trim() -ne 'c455c986cf2853ed0855c327ed465acb27216b4c') { throw 'Wrong fixture source' }
+          New-Item -ItemType Directory -Force evidence | Out-Null
+          python fixture-source/scripts/ci/upstream-combined-process.py target/release/forge.exe evidence/results.json
+          if ($LASTEXITCODE -ne 0) { throw 'Native process acceptance failed' }
+      - name: Smoke test and package provenance
+        shell: pwsh
+        run: |
+          git diff --exit-code
+          if ($LASTEXITCODE -ne 0) { throw 'Tracked source changed' }
+          New-Item -ItemType Directory -Force package | Out-Null
+          Copy-Item target/release/forge.exe package/forge.exe
+          Copy-Item evidence/results.json package/acceptance.json
+          $version=(& ./package/forge.exe --version | Out-String).Trim()
+          if ($LASTEXITCODE -ne 0 -or $version -ne 'forge 2.31.0') { throw "Unexpected version: $version" }
+          & ./package/forge.exe chat --help
+          if ($LASTEXITCODE -ne 0) { throw 'Chat help failed' }
+          $sha=(Get-FileHash package/forge.exe -Algorithm SHA256).Hash.ToLowerInvariant()
+          "$sha  forge.exe" | Set-Content -Encoding ascii package/SHA256SUMS.txt
+          $lock=(Get-FileHash Cargo.lock -Algorithm SHA256).Hash.ToLowerInvariant()
+          [ordered]@{ commit='cf1910ea8ef25b007315055ee955cbcac0465fc4'; tree=(git rev-parse 'HEAD^{tree}').Trim(); version=$version; sha256=$sha; cargo_lock_sha256=$lock; rustc=(rustc -V | Out-String).Trim(); cargo=(cargo -V | Out-String).Trim(); platform='windows-x64'; profile='release'; run_id=$env:GITHUB_RUN_ID; turn_contract_tests='PASS'; turn_contract_test_platform='linux'; windows_process_acceptance='PASS'; windows_auto_permission_regression='PASS' } | ConvertTo-Json | Set-Content -Encoding utf8 package/build-provenance.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: forge-windows-x64-turn-contract-cf1910e
+          path: package/
+          if-no-files-found: error
+          retention-days: 30

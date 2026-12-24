@@ -50,6 +50,7 @@ mod search_paging;
 mod shell;
 pub mod tunnel;
 mod web;
+mod wait_seconds;
 mod workspace;
 
 /// Tests that touch per-workspace state (evidence, background jobs) point it at a throwaway
@@ -96,6 +97,7 @@ pub use web::{
     Bing, BraveKeyless, BraveSearch, DuckDuckGo, SearchBackend, SearchResult, SearxNg,
     WebFetchTool, WebSearchTool,
 };
+pub use wait_seconds::WaitSecondsTool;
 pub use workspace::{
     path_arg_targets, read_only_roots, remap_origin_paths, sibling_worktree_write,
     worktree_git_dirs, worktree_origin,
@@ -261,6 +263,7 @@ impl ToolRegistry {
         r.register(Box::new(DeleteFileTool));
         r.register(Box::new(ShellTool::with_policy(SandboxPolicy::default())));
         r.register(Box::new(ShellJobTool::default()));
+        r.register(Box::new(WaitSecondsTool));
         r.register(Box::new(ListDirTool));
         r.register(Box::new(SearchTool));
         r.register(Box::new(GlobTool));

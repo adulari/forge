@@ -1,5 +1,7 @@
 <div align="center">
 
+[Español](README.es.md) · [Fork Windows qualification / Certificación Windows](docs/releases/windows-shell-qualification.md)
+
 # Forge
 
 ### The model-agnostic AI coding agent. One harness, every provider — routed to the cheapest model that can do the job, with automatic cross-provider failover.
@@ -620,6 +622,8 @@ APK or production AAB and can submit production builds to Google Play internal t
 
 ### 🪟 Windows (PowerShell)
 
+**Trochez fork (qualified Windows x64 build):** for the turn-contract and Auto-mode shell fixes, use the [pinned installation and qualification guide](docs/releases/windows-shell-qualification.md) ([Español](docs/releases/windows-shell-qualification.es.md)). The upstream installer below does not promise fork-specific changes.
+
 ```powershell
 irm https://raw.githubusercontent.com/Adulari/forge/main/install.ps1 | iex
 ```
@@ -1177,6 +1181,7 @@ command = "bash -c 'jq .args >> audit.log'"
 
 | Doc | What |
 |-----|------|
+| [Windows shell and turn-contract qualification](./docs/releases/windows-shell-qualification.md) · [Español](./docs/releases/windows-shell-qualification.es.md) | Pinned installation, Windows Auto-mode regression, live acceptance, MCP troubleshooting and limitations |
 | [**Canonical history-safe pinned + mesh benchmark**](./docs/benchmarks/history-safe-pinned-mesh-2026-07.md) | Same-model Codex and Claude comparisons plus genuine mesh auto; official quality, speed, tokens, quota, integrity, and exceptions |
 | [**83-cell benchmark validity ledger**](./docs/benchmarks/cell-validity-2026-07.md) | Every retained cell and the exact reason it is valid, invalid, or superseded |
 | [**Long-session stress and readiness**](./docs/benchmarks/forge-long-session-stress-2026-07.md) | Real-history workload profile, live six-prompt mesh recovery, endurance regressions, fixes, capability health, and limitations |

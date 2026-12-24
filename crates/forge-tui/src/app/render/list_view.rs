@@ -15,6 +15,12 @@ use crate::surface::SurfaceTone;
 use crate::theme::glyphs::g;
 use crate::theme::styles;
 
+mod adaptive;
+pub(crate) use adaptive::{has_skills, skill_desired_height};
+use adaptive::{model_body, skill_body};
+#[cfg(test)]
+use adaptive::{model_lines, skill_item_lines};
+
 /// Cells of padding inside the frame on each side of a row.
 const PAD: usize = 2;
 
@@ -279,8 +285,35 @@ fn indent(mut line: TextLine<'static>) -> TextLine<'static> {
     line
 }
 
+pub(crate) fn render_skill_picker(
+    frame: &mut Frame,
+    area: Rect,
+    view: &View,
+    scroll: &crate::commands::SkillScroll,
+) -> Geometry {
+    render_impl(frame, area, view, None, Some(scroll))
+}
+
+pub(crate) fn render_model_picker(
+    frame: &mut Frame,
+    area: Rect,
+    view: &View,
+    picker: &crate::picker::Picker,
+) -> Geometry {
+    render_impl(frame, area, view, Some(picker), None)
+}
+
 /// Draw `view` into `area` (frame included). Returns the geometry it used.
 pub(crate) fn render(frame: &mut Frame, area: Rect, view: &View) -> Geometry {
+    render_impl(frame, area, view, None, None)
+}
+fn render_impl(
+    frame: &mut Frame,
+    area: Rect,
+    view: &View,
+    model_picker: Option<&crate::picker::Picker>,
+    skill_scroll: Option<&crate::commands::SkillScroll>,
+) -> Geometry {
     if area.width < 12 || area.height < 3 {
         return Geometry::default();
     }
@@ -366,6 +399,10 @@ pub(crate) fn render(frame: &mut Frame, area: Rect, view: &View) -> Geometry {
     while head.len() + foot.len() + 1 > inner_h && head.len() > 1 {
         head.pop();
     }
+    if (model_picker.is_some() || skill_scroll.is_some()) && head.len() + foot.len() + 1 > inner_h {
+        head.clear();
+        foot.clear();
+    }
     let cap = inner_h.saturating_sub(head.len() + foot.len()).max(1);
 
     let mut body: Vec<TextLine<'static>> = Vec::new();
@@ -378,6 +415,16 @@ pub(crate) fn render(frame: &mut Frame, area: Rect, view: &View) -> Geometry {
             view.empty.clone(),
             styles::muted(),
         ))));
+    } else if let Some(scroll) = skill_scroll {
+        let (lines, visible, hidden) = skill_body(view, scroll, width, cap);
+        body = lines;
+        layout.visible_items = visible;
+        layout.hidden_rows = hidden;
+    } else if let Some(picker) = model_picker {
+        let (lines, visible, hidden) = model_body(view, picker, width, cap);
+        body = lines;
+        layout.visible_items = visible;
+        layout.hidden_rows = hidden;
     } else {
         let label_w = view
             .rows()
@@ -606,6 +653,201 @@ mod tests {
         assert_eq!(match_positions("compact", "cpt"), vec![0, 3, 6]);
         assert!(match_positions("help", "zz").is_empty());
         assert!(match_positions("help", "").is_empty());
+    }
+
+    #[test]
+    fn adaptive_identifier_reconstructs_across_physical_lines() {
+        let id = "omniroute::nvidia/nvidia/nemotron-3.5-super-vl-120b-a12b";
+        let r = row(id, "", "");
+        for width in [8usize, 20, 40, 100] {
+            let lines = model_lines(&r, false, width);
+            let reconstructed: String = lines
+                .iter()
+                .map(|l| {
+                    l.spans
+                        .iter()
+                        .skip(2)
+                        .map(|s| s.content.as_ref())
+                        .collect::<String>()
+                        .trim_end()
+                        .to_owned()
+                })
+                .collect();
+            assert_eq!(reconstructed, id);
+            assert!(lines.iter().all(|l| l.width() <= width + PAD));
+            if width == 100 {
+                assert_eq!(lines.len(), 1);
+            }
+        }
+    }
+    #[test]
+    fn adaptive_unicode_and_controls() {
+        let r = row("provider::模型-e\u{301}-👩‍💻-end", "", "");
+        let lines = model_lines(&r, false, 12);
+        let text: String = lines
+            .iter()
+            .map(|l| {
+                l.spans
+                    .iter()
+                    .skip(2)
+                    .map(|s| s.content.as_ref())
+                    .collect::<String>()
+                    .trim_end()
+                    .to_owned()
+            })
+            .collect();
+        assert_eq!(text, r.label);
+        let r = row("a\u{1b}b", "", "");
+        assert!(model_lines(&r, false, 20)
+            .iter()
+            .flat_map(|l| &l.spans)
+            .all(|s| !s.content.contains('\u{1b}')));
+    }
+    #[test]
+    fn adaptive_viewport_scrolls_oversize_selected_row() {
+        let mut p = crate::picker::Picker::default();
+        p.open_with(
+            crate::picker::PickerKind::ModelPin,
+            "models",
+            vec![crate::picker::PickerRow {
+                id: "x".into(),
+                title: "x".into(),
+                subtitle: "".into(),
+            }],
+        );
+        let view = View {
+            items: vec![Item::Row(row(&"x".repeat(100), "", ""))],
+            ..View::default()
+        };
+        let (first, _, _) = model_body(&view, &p, 10, 3);
+        assert_eq!(first.len(), 3);
+        p.page_down(3);
+        assert_eq!(p.selected, 0);
+        assert_eq!(p.model_viewport(0, 13, 3), 3);
+        p.page_up(3);
+        assert_eq!(p.model_viewport(0, 13, 3), 0);
+    }
+
+    #[test]
+    fn skill_labels_wrap_without_losing_suffix_or_unicode() {
+        let name = "/architecture-review-and-critical-path-planner-模型-e\u{301}-👩‍💻-final";
+        let r = row(name, "description", "skill");
+        for width in [8usize, 20, 40, 100] {
+            let item = Item::Row(r.clone());
+            let lines = skill_item_lines(&item, false, width, 14, 5);
+            let reconstructed: String = lines[..lines.len() - 1]
+                .iter()
+                .map(|line| {
+                    line.spans
+                        .iter()
+                        .skip(2)
+                        .map(|s| s.content.as_ref())
+                        .collect::<String>()
+                        .trim_end()
+                        .to_owned()
+                })
+                .collect();
+            assert_eq!(reconstructed, name);
+            assert!(lines.iter().all(|l| l.width() <= width + PAD));
+        }
+    }
+
+    #[test]
+    fn mixed_skills_and_commands_keep_logical_selection_and_headers() {
+        let name = "/critical-path-planner-for-large-projects";
+        let mut view = View {
+            items: vec![
+                Item::Header("Commands".into()),
+                Item::Row(row("/help", "help", "F1")),
+                Item::Header("Skills".into()),
+                Item::Row(row(name, "description", "skill")),
+                Item::Row(row("/other", "", "skill")),
+            ],
+            selected: 1,
+            ..View::default()
+        };
+        let scroll = crate::commands::SkillScroll::default();
+        assert!(has_skills(&view));
+        let (body, visible, hidden) = skill_body(&view, &scroll, 20, 10);
+        assert_eq!(visible + hidden, 3);
+        let text = body
+            .iter()
+            .map(|l| {
+                l.spans
+                    .iter()
+                    .map(|s| s.content.as_ref())
+                    .collect::<String>()
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(text.contains("SKILLS"));
+        assert!(text.contains("/critical-path"));
+        assert!(text.contains("jects"));
+        view.selected = 0;
+        let (body, _, _) = skill_body(&view, &scroll, 20, 2);
+        assert!(body
+            .iter()
+            .any(|l| l.spans.iter().any(|s| s.content.contains("/help"))));
+    }
+
+    #[test]
+    fn skill_height_tracks_width_and_selected_row() {
+        let view = View {
+            items: vec![Item::Row(row(
+                &format!("/{}", "long-name-".repeat(20)),
+                "description",
+                "skill",
+            ))],
+            ..View::default()
+        };
+        assert!(skill_desired_height(&view, 24, 8) > skill_desired_height(&view, 120, 8));
+        let scroll = crate::commands::SkillScroll::default();
+        let (body, _, _) = skill_body(&view, &scroll, 20, 3);
+        assert_eq!(body.len(), 3);
+    }
+
+    #[test]
+    fn skill_render_in_terminal_buffer_preserves_long_name() {
+        let name = "/critical-path-planner-for-large-projects";
+        let view = View {
+            items: vec![Item::Row(row(name, "", "skill"))],
+            ..View::default()
+        };
+        for width in [24u16, 80] {
+            let mut terminal = Terminal::new(TestBackend::new(width, 12)).unwrap();
+            let scroll = crate::commands::SkillScroll::default();
+            terminal
+                .draw(|f| {
+                    render_skill_picker(f, f.area(), &view, &scroll);
+                })
+                .unwrap();
+            let buf = terminal.backend().buffer();
+            let mut reconstructed = String::new();
+            // Borders: 1; padding: PAD; caret: 2. Metadata follows the identifier.
+            for y in 1..12 {
+                let line: String = ((1 + PAD + 2) as u16..width - 1)
+                    .map(|x| buf[(x, y)].symbol())
+                    .collect();
+                let line = line.trim_end();
+                if line.trim() == "skill" {
+                    break;
+                }
+                if line.is_empty() {
+                    break;
+                }
+                reconstructed.push_str(line);
+                if reconstructed == name {
+                    break;
+                }
+            }
+            assert_eq!(reconstructed, name);
+        }
+    }
+
+    #[test]
+    fn normal_command_is_still_one_line_in_mixed_renderer() {
+        let item = Item::Row(row("/help", "a long description", "F1"));
+        assert_eq!(skill_item_lines(&item, true, 20, 14, 3).len(), 1);
     }
 
     #[test]

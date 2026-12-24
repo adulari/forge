@@ -103,6 +103,9 @@ impl Session {
         // Idempotent: the model loop already resolved `tool_call` and removed the placeholder
         // values, so its counters saw the same call.
         let call = &self.resolve_model_call(call);
+        // The native timer is a pure observation without workspace paths. Keep its
+        // schema exact: neither shell cwd injection nor hidden command arguments may
+        // pass through its tool-call boundary.
         // Snapshot args before hooks so the audit row preserves the call as the model made it, bar
         // the placeholder values removed above (the transcript has them exactly as sent).
         let call_args_json = serde_json::to_string(&call.args)?;
@@ -237,7 +240,11 @@ impl Session {
         let mut effective_args = call.args.clone();
         // Session workspace rooting is unconditional: all relative paths and omitted shell
         // cwd values resolve within this immutable session workspace.
-        effective_args = subagent::rewrite_args_for_root(&effective_args, self.workspace.root());
+        effective_args = if call.name == "wait_seconds" {
+            effective_args
+        } else {
+            subagent::rewrite_args_for_root(&effective_args, self.workspace.root())
+        };
         effective_args =
             add_workspace_default_path(&call.name, effective_args, self.workspace.root());
         let (scoped_args, readable_roots) = self.scope_to_workspace(&call.name, effective_args);

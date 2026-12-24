@@ -1,5 +1,7 @@
 # Feature: fine-grained permission rules (allow/ask/deny rule engine)
 
+> **Qualified Windows fork update:** the safe-command classifier recognizes bare, argument-free `ver` on Windows after existing risk checks. Unrecognized commands, risk checks, explicit deny rules and genuine read-only contracts retain their normal precedence. [Qualification and regression](../releases/windows-shell-qualification.md) · [Español](../releases/windows-shell-qualification.es.md).
+
 > Closes the unbuilt half of **FR-10**. Today only the 4 *global* permission **modes**
 > exist (`crates/forge-core/src/permission.rs`); the requirement also promises
 > "fine-grained per-tool/per-project allow/ask/deny rules" — and `permission.rs:3`
