@@ -222,6 +222,45 @@ async fn an_observational_turn_under_bypass_neither_offers_nor_runs_the_acting_t
     assert_eq!(h.calls.load(Ordering::SeqCst), 0, "{out}");
 }
 
+/// P10 regression: a read-only contract may wait via a native timer, never via shell.
+/// The timer has no command surface and reports measured elapsed time.
+#[tokio::test]
+async fn p10_read_only_turn_can_wait_without_exposing_shell() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut session = session_with(
+        dir.path(),
+        forge_types::PermissionMode::Bypass,
+        None,
+    );
+    session.task_scope = Some(crate::TaskScope::for_test(
+        "Wait one real second; do not modify any files.",
+        crate::TaskIntent::ReadOnlyReview,
+        forge_types::PermissionMode::Bypass,
+        1,
+        Some(dir.path().to_path_buf()),
+    ));
+    let names = advertised(&session);
+    assert!(names.iter().any(|n| n == "wait_seconds"));
+    assert!(!names.iter().any(|n| n == "shell"));
+    assert!(!names.iter().any(|n| n == "write_file"));
+
+    let refused = run(
+        &mut session,
+        &call("shell", serde_json::json!({"command": "echo unsafe"})),
+    )
+    .await;
+    assert!(refused.contains("unavailable for ReadOnlyReview"), "{refused}");
+
+    let started = std::time::Instant::now();
+    let completed = run(
+        &mut session,
+        &call("wait_seconds", serde_json::json!({"seconds": 1})),
+    )
+    .await;
+    assert!(completed.contains("wait_seconds: COMPLETED"), "{completed}");
+    assert!(started.elapsed() >= std::time::Duration::from_secs(1));
+}
+
 #[tokio::test]
 async fn a_read_that_leaves_the_project_is_gated_like_an_acting_tool() {
     let dir = tempfile::tempdir().unwrap();
