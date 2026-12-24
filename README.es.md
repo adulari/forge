@@ -68,6 +68,33 @@ Si usas Codex Desktop y falla un MCP `node_repl` después de una actualización,
 | Historial de cambios del fork | [Notas de revisión](docs/releases/windows-shell-qualification.es.md) | [Changelog](CHANGELOG.md) |
 | Referencia completa y especificaciones upstream | [Índice original (inglés)](README.md#documentation) | [Documentation index](README.md#documentation) |
 
+## Delegación de subagentes con modelos independientes (rama experimental)
+
+La rama `feat/subagent-model-routing` amplía `spawn_agents` para aceptar el campo opcional
+`model` en **cada** subagente, sin cambiar el modelo del agente director. Ejemplo:
+
+```json
+{
+  "agents": [
+    {"task": "Implementar", "model": "omniroute::martllm/openai/gpt-oss-120b"},
+    {"task": "Revisar", "model": "omniroute::martllm/qwen/qwen-3-8-27b"}
+  ]
+}
+```
+
+La selección explícita tiene prioridad sobre el modelo del tipo de agente y sobre
+la selección heredada del director. Se aplica una selección estricta sin fallback
+hacia otro modelo. Las delegaciones que omiten `model` mantienen su comportamiento
+anterior. Un identificador vacío, no cualificado o con tipo incorrecto es rechazado
+antes de iniciar el lote. La validación cubre el formato, **no** confirma que el
+proveedor tenga disponible el modelo; esto requiere una prueba de inferencia.
+
+**Estado:** implementación en rama de desarrollo; todavía no certificada mediante
+compilación y pruebas automatizadas. No está incorporada al ejecutable Windows
+2.31.0 previamente instalado.
+
+[Documentación técnica en inglés](docs/features/subagent-orchestration.md).
+
 ## Contribución y licencia
 
 Consulta [CONTRIBUTING.md](CONTRIBUTING.md) para el proceso de desarrollo, pruebas y contribuciones. El proyecto original y este fork mantienen la licencia [AGPL-3.0](LICENSE). La documentación de esta revisión no altera los créditos ni la autoría de upstream.
