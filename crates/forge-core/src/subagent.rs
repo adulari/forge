@@ -1171,7 +1171,7 @@ mod tests {
         assert_eq!(decision.model, "omniroute::martllm/openai/gpt-oss-120b");
         assert!(decision.pinned);
         assert!(decision.fallbacks.is_empty());
-        assert_eq!(ctx.effective_pin.as_deref(), Some(["parent::model".to_string()].as_slice()));
+        assert_eq!(ctx.effective_pin.as_deref(), Some(&["parent::model".to_string()][..]));
     }
 
     #[test]
