@@ -65,15 +65,14 @@ jobs:
           rustc -V
           cargo -V
           if ([System.Runtime.InteropServices.RuntimeInformation]::OSArchitecture.ToString() -ne 'X64') { throw 'Expected Windows x64' }
-      - name: Native timer and ReadOnlyReview regression
+      - name: Native timer security and Windows release compilation
         shell: pwsh
         run: |
           cargo test --locked -p forge-agent-tools wait_seconds
           if ($LASTEXITCODE -ne 0) { throw 'Native timer tests failed' }
-          cargo test --locked -p forge-agent-core --lib p10_read_only_turn_can_wait_without_exposing_shell
-          if ($LASTEXITCODE -ne 0) { throw 'ReadOnlyReview regression failed' }
-          cargo test --locked -p forge-agent-core --lib p10_wait_request_keeps_the_read_only_contract
-          if ($LASTEXITCODE -ne 0) { throw 'P10 classifier regression failed' }
+          # The full forge-core lib test module contains Unix-only fixtures. Its
+          # ReadOnlyReview integration and classifier tests run on Linux above;
+          # native Windows qualification requires the release binary to compile.
       - name: Native release build
         shell: pwsh
         run: |
