@@ -50,6 +50,9 @@ pub fn spawn_agents_spec(max_agents: usize) -> ToolSpec {
              share context and are faster. Up to {max_agents} agents per call. Each agent has the \
              tools its `agent` type lists (see below; omitting `agent` gives general-purpose, with \
              every tool) under your own permission mode, and returns a concise result. Returns all results, labeled. \
+             Optionally set an agent's `model` to an exact provider-qualified model id (e.g. \
+             `omniroute::martllm/openai/gpt-oss-120b`) to override its type or inherited \
+             model pin. Explicit pins are strict: no automatic cross-model fallback. \
              Set `detached: true` to admit the agents WITHOUT waiting: the call returns \
              immediately with each child's id/name/model, the children keep running in the \
              background, and their results are delivered as a labeled message the next time you \
@@ -71,6 +74,10 @@ pub fn spawn_agents_spec(max_agents: usize) -> ToolSpec {
                             "agent": {
                                 "type": "string",
                                 "description": "optional named agent type (also accepted as `subagent_type`); omit for general-purpose (all tools, can edit files and run commands under the session's permission mode); `explore` and `plan` are read-only"
+                            },
+                            "model": {
+                                "type": "string",
+                                "description": "optional exact provider-qualified model ID (provider::model); overrides the agent-type and parent model selection for this child only; strict, no cross-model fallback"
                             },
                             "task": {
                                 "type": "string",
@@ -211,6 +218,8 @@ pub fn resolve_child_address(
 pub struct AgentRequest {
     pub agent: String,
     pub task: String,
+    /// Exact model requested for this child; overrides agent-type and inherited session pins.
+    pub model: Option<String>,
     /// JSON Schema the child's result must match (`[harness] subagent_output_schema`); inert data
     /// until that flag is on.
     pub output_schema: Option<Value>,
@@ -260,6 +269,36 @@ pub fn parse_requests(
             .filter(|a| !a.trim().is_empty())
             .unwrap_or(GENERAL_PURPOSE_AGENT)
             .to_string();
+        let model = match entry.get("model") {
+            None | Some(Value::Null) => None,
+            Some(Value::String(value)) => {
+                let value = value.trim();
+                let valid = value.len() <= 256
+                    && !value.chars().any(char::is_whitespace)
+                    && value.split_once("::").is_some_and(|(provider, model)| {
+                        !provider.is_empty()
+                            && !model.is_empty()
+                            && !model.contains("::")
+                            && provider
+                                .chars()
+                                .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+                            && !model.chars().any(char::is_control)
+                    });
+                if !valid {
+                    return Err(format!(
+                        "invalid `model` for agent {}: expected a provider-qualified `provider::model` identifier (max 256 characters)",
+                        out.len() + 1
+                    ));
+                }
+                Some(value.to_string())
+            }
+            Some(_) => {
+                return Err(format!(
+                    "invalid `model` for agent {}: expected a string",
+                    out.len() + 1
+                ));
+            }
+        };
         let output_schema = entry
             .get("output_schema")
             .and_then(schema_value)
@@ -274,6 +313,7 @@ pub fn parse_requests(
         out.push(AgentRequest {
             agent,
             task,
+            model,
             output_schema,
         });
     }
@@ -437,7 +477,7 @@ pub fn resolve(req: &AgentRequest, agents: &HashMap<String, AgentDef>) -> Resolv
             },
             tools: def.tools.clone(),
             tier: def.tier,
-            pinned_model: def.pinned_model.clone(),
+            pinned_model: req.model.clone().or_else(|| def.pinned_model.clone()),
             disallowed_tools: def.disallowed_tools.clone(),
             mode: def.permission_mode,
             max_turns: def.max_turns,
@@ -451,6 +491,7 @@ pub fn resolve(req: &AgentRequest, agents: &HashMap<String, AgentDef>) -> Resolv
             task: req.task.clone(),
             system_prompt: SUBAGENT_SYSTEM.to_string(),
             output_schema: req.output_schema.clone(),
+            pinned_model: req.model.clone(),
             ..ResolvedAgent::default()
         },
     }

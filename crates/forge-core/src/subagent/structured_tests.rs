@@ -529,6 +529,7 @@ fn orchestrate_ctx(provider: Arc<Scripted>, flag: bool) -> AgentCtx {
 
 fn request(task: &str, schema: Option<Value>) -> AgentRequest {
     AgentRequest {
+        model: None,
         agent: "general-purpose".into(),
         task: task.into(),
         output_schema: schema,
