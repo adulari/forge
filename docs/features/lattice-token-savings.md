@@ -52,8 +52,9 @@ watches here — `target/`, `node_modules/`, `.git/`, every worktree — so any 
 sibling worktree woke the watcher thread for nothing. The watcher now registers one non-recursive
 watch per directory the indexer walks (~300 here), through the same `source_walker` as
 `update()`, so the watched set and the indexed set cannot drift; directories created later are
-registered from the worker as they appear. `only_source_directories_are_watched` counts the
-inotify watches through `/proc/self/fdinfo` and requires exactly root + `src`.
+registered from the worker as they appear. `only_source_directories_are_watched` reads the
+inotify watches through `/proc/self/fdinfo` and requires that those inside the test project are
+exactly root + `src`.
 
 Steady state after the fix, same repository: reindex thread 0 ticks in 10 s, whole process 1.3% of
 a core (inotify reads of *other* processes' opens), 290 watches.
@@ -274,4 +275,4 @@ spending model calls.
 
 ## Watcher tests
 
-The watcher's inotify-budget test (`crates/forge-index/src/watch.rs`) now reads the process's watch count only after it has stopped changing, because a watcher dropped by an earlier test releases its inotify fd on notify's own thread shortly after `drop` returns. This is a test-only change: the watcher still takes one inotify watch per source directory and indexing behaviour is unchanged.
+The watcher's inotify-budget test (`crates/forge-index/src/watch.rs`) matches watches to the test project's directories by inode, so watchers belonging to other tests in the same process are not counted. This is a test-only change: the watcher still takes one inotify watch per source directory and indexing behaviour is unchanged.
