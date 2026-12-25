@@ -80,13 +80,23 @@ write_workflow "$work/wf.yml" '          toolchain: nightly
 run_guard "$work/wf.yml" >/dev/null 2>&1 \
   && { echo 'a mismatched channel must fail' >&2; exit 1; }
 
-# 6. A host-only install needs no pin: rustup provisions the toolchain file's channel on demand.
+# 6. A host-only install is held to the same rule. Left on `stable`, every new Rust release makes
+#    the runners sharing one rustup home race to update a toolchain no job builds with, and a
+#    half-applied update then fails every job at the install step.
 write_workflow "$work/wf.yml" '          components: clippy'
-run_guard "$work/wf.yml" >/dev/null \
-  || { echo 'a host-only install must pass' >&2; exit 1; }
+if output=$(run_guard "$work/wf.yml"); then
+  echo 'a host-only install without a pin must fail' >&2
+  exit 1
+fi
+grep -q 'does not pin' <<<"$output" \
+  || { echo "the error must name the missing pin, got: $output" >&2; exit 1; }
 write_workflow "$work/wf.yml" ''
+run_guard "$work/wf.yml" >/dev/null 2>&1 \
+  && { echo 'an install with no inputs at all must fail' >&2; exit 1; }
+write_workflow "$work/wf.yml" '          toolchain: ${{ steps.toolchain.outputs.channel }}
+          components: clippy'
 run_guard "$work/wf.yml" >/dev/null \
-  || { echo 'an install with no inputs at all must pass' >&2; exit 1; }
+  || { echo 'a pinned host-only install must pass' >&2; exit 1; }
 
 # 7. A target name the pinned toolchain does not know fails before a release run finds out.
 cat > "$work/bad-target.yml" <<'YAML'

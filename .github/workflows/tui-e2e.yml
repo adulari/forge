@@ -28,7 +28,14 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      # The action ignores rust-toolchain.toml and would install `stable`, which nothing here builds.
+      - name: Resolve the pinned toolchain
+        id: toolchain
+        shell: bash
+        run: sed -n 's/^ *channel *= *"\(.*\)"/channel=\1/p' rust-toolchain.toml >> "$GITHUB_OUTPUT"
       - uses: dtolnay/rust-toolchain@4cda84d5c5c54efe2404f9d843567869ab1699d4
+        with:
+          toolchain: ${{ steps.toolchain.outputs.channel }}
       # Per-job store, same reason as ci.yml's test job: these runners are persistent, so an unset
       # FORGE_DB lets the tests that open the default store share one file across every branch, and
       # a branch carrying a new migration then breaks unrelated PRs built from an older main.

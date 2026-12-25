@@ -154,8 +154,14 @@ jobs:
     runs-on: [self-hosted, linux, x64, heavy]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      # The action ignores rust-toolchain.toml and would install `stable`, which nothing here builds.
+      - name: Resolve the pinned toolchain
+        id: toolchain
+        shell: bash
+        run: sed -n 's/^ *channel *= *"\(.*\)"/channel=\1/p' rust-toolchain.toml >> "$GITHUB_OUTPUT"
       - uses: dtolnay/rust-toolchain@4cda84d5c5c54efe2404f9d843567869ab1699d4
         with:
+          toolchain: ${{ steps.toolchain.outputs.channel }}
           components: clippy
       - name: Ensure cargo-audit is installed
         run: |
