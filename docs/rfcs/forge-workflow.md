@@ -86,7 +86,7 @@ darwin, `x86_64`-windows).
 
 | Candidate | Verdict |
 |---|---|
-| **rquickjs** (chosen) | Real JS, a clean `Function::new(ctx, Async(fn))` → awaitable Promise bridge, zero known RUSTSEC advisories, its own CI proven to build all 5 target triples. Needs a C compiler (vendors QuickJS's C source) — a real but solved cost for this matrix. |
+| **rquickjs** (chosen) | Real JS, a clean `Function::new(ctx, Async(fn))` → awaitable Promise bridge, no known RUSTSEC advisories when chosen (RUSTSEC-2026-0709 since, fixed by 0.15), its own CI proven to build all 5 target triples. Needs a C compiler (vendors QuickJS's C source) — a real but solved cost for this matrix. |
 | `boa_engine` | Pure Rust, but its tokio-driving pattern only became documented/battle-tested in Jan 2025 and needs ~100 lines of hand-written `JobExecutor` glue — a thinner, newer foundation. |
 | `deno_core` (V8) | The most turnkey async bridge (`#[op2(async)]`, Deno's own production mechanism) and prebuilt V8 libs cover all 5 targets — the documented fallback if rquickjs's C build ever proves flaky, at the cost of real binary-size growth and one open, unaddressed `rusty_v8` checksum-verification gap invisible to `cargo audit`/`cargo deny`. |
 | `rhai` | Ruled out — confirmed (maintainer statement + current feature docs) to have no async support at all, a hard mismatch for `await agent()`. |
@@ -319,7 +319,9 @@ Rust scheduling.
 
 - **PR0 — spike. ✅ SHIPPED.** Standalone proof that an `Async`-wrapped Rust host function is
   genuinely awaitable from a script via `rt.drive()` run in the background, including real
-  concurrency via `Promise.all`. No user-facing behavior.
+  concurrency via `Promise.all`. No user-facing behavior. (Since rquickjs 0.15 the background
+  `rt.drive()` is gone: `async_with` drives everything, and a second driver could swallow a failed
+  job.)
 - **PR1 — activity-panel batch-clear fix. ✅ SHIPPED.** Prerequisite: rows must survive a second
   batch starting in the same turn, or phase-grouping would be invisible in practice.
 - **PR2 — generic engine + domain host functions + `run_workflow` tool. ✅ SHIPPED (two PRs).**
