@@ -118,7 +118,7 @@ jobs:
         run: bash scripts/ci/test-desktop-release-publication.sh
       # release.yml is workflow_dispatch-only, so nothing at PR time compiles its macOS legs. This
       # is the cheap stand-in: the targets it builds must resolve against the pinned toolchain,
-      # and every step that installs one must pin that toolchain rather than the action's default.
+      # and every step that installs a toolchain must pin it rather than take the action's default.
       - name: Test release target guard
         run: bash scripts/ci/test-release-targets-guard.sh
       - name: Enforce release target resolution
@@ -166,8 +166,14 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      # The action ignores rust-toolchain.toml and would install `stable`, which nothing here builds.
+      - name: Resolve the pinned toolchain
+        id: toolchain
+        shell: bash
+        run: sed -n 's/^ *channel *= *"\(.*\)"/channel=\1/p' rust-toolchain.toml >> "$GITHUB_OUTPUT"
       - uses: dtolnay/rust-toolchain@4cda84d5c5c54efe2404f9d843567869ab1699d4
         with:
+          toolchain: ${{ steps.toolchain.outputs.channel }}
           components: rustfmt
       - run: cargo fmt --all -- --check
       - run: cargo fmt --manifest-path vendor/genai-0.6.5/Cargo.toml -- --check
@@ -181,8 +187,14 @@ jobs:
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      # The action ignores rust-toolchain.toml and would install `stable`, which nothing here builds.
+      - name: Resolve the pinned toolchain
+        id: toolchain
+        shell: bash
+        run: sed -n 's/^ *channel *= *"\(.*\)"/channel=\1/p' rust-toolchain.toml >> "$GITHUB_OUTPUT"
       - uses: dtolnay/rust-toolchain@4cda84d5c5c54efe2404f9d843567869ab1699d4
         with:
+          toolchain: ${{ steps.toolchain.outputs.channel }}
           components: clippy
       # No Swatinem/rust-cache here: this is a persistent self-hosted runner, so a cache restored
       # over the network would be pure overhead. But the workspace `target/` is NOT the persistent
@@ -212,7 +224,14 @@ jobs:
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      # The action ignores rust-toolchain.toml and would install `stable`, which nothing here builds.
+      - name: Resolve the pinned toolchain
+        id: toolchain
+        shell: bash
+        run: sed -n 's/^ *channel *= *"\(.*\)"/channel=\1/p' rust-toolchain.toml >> "$GITHUB_OUTPUT"
       - uses: dtolnay/rust-toolchain@4cda84d5c5c54efe2404f9d843567869ab1699d4
+        with:
+          toolchain: ${{ steps.toolchain.outputs.channel }}
       # Same slots as clippy: dependency build scripts and proc-macros compiled by one are reused
       # by the other, and both run on the serialized heavy runner so they never contend for it.
       - name: Use persistent Cargo target dir
@@ -297,7 +316,14 @@ jobs:
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      # The action ignores rust-toolchain.toml and would install `stable`, which nothing here builds.
+      - name: Resolve the pinned toolchain
+        id: toolchain
+        shell: bash
+        run: sed -n 's/^ *channel *= *"\(.*\)"/channel=\1/p' rust-toolchain.toml >> "$GITHUB_OUTPUT"
       - uses: dtolnay/rust-toolchain@4cda84d5c5c54efe2404f9d843567869ab1699d4
+        with:
+          toolchain: ${{ steps.toolchain.outputs.channel }}
       # Own slot: a release-profile tree is large and would otherwise push the dev tree over the
       # trim budget, throwing away the warm clippy/test cache it shares a disk with.
       - name: Use persistent Cargo target dir

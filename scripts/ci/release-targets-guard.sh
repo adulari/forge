@@ -1,18 +1,21 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Guard the contract between rust-toolchain.toml and every workflow that cross-installs a Rust
-# target.
+# Guard the contract between rust-toolchain.toml and every workflow that installs a Rust toolchain.
 #
 # dtolnay/rust-toolchain does not read rust-toolchain.toml: its `toolchain` input defaults to
-# `stable`. A step that passes `targets:` without `toolchain:` therefore installs that target's
-# std for stable, while cargo — which does obey the toolchain file — builds with the pinned
-# channel, for which only the host target was ever installed. The build then fails with
-# `error[E0463]: can't find crate for std`. That is how v2.13.3's x86_64-apple-darwin release leg
-# broke: release.yml is workflow_dispatch-only, so no PR ever exercised it.
+# `stable`, while cargo does obey the toolchain file and builds with the pinned channel. A step
+# without `toolchain:` therefore installs something no job builds with, which breaks two ways:
+#
+#   - With `targets:`, the std is installed for stable and the build fails with
+#     `error[E0463]: can't find crate for std`. That is how v2.13.3's x86_64-apple-darwin release
+#     leg broke: release.yml is workflow_dispatch-only, so no PR ever exercised it.
+#   - On the self-hosted runners, which share one rustup home, every new Rust release sends jobs
+#     into updating `stable` at once. A half-applied update then fails each later job with
+#     `detected conflict: 'bin/cargo-clippy'` (#1962).
 #
 # Checks:
-#   1. every dtolnay/rust-toolchain step that installs a target also pins `toolchain:`
+#   1. every dtolnay/rust-toolchain step pins `toolchain:`
 #   2. that pin is derived from rust-toolchain.toml, not a hard-coded channel that can drift
 #   3. every release matrix target is a real target of the pinned toolchain
 #
@@ -47,12 +50,12 @@ if ((${#workflows[@]} == 0)); then
 fi
 
 # Walk each `uses: dtolnay/rust-toolchain@...` step and report the inputs of its `with:` block.
-# Emits one `file:line:targets:toolchain` record per step, where each field is `-` when absent.
+# Emits one `file:line:toolchain` record per step, where the last field is `-` when absent.
 scan_steps() {
   awk '
     function flush() {
       if (in_step) {
-        printf "%s:%d:%s:%s\n", FILENAME, step_line, (has_targets ? targets : "-"), (has_toolchain ? toolchain : "-")
+        printf "%s:%d:%s\n", FILENAME, step_line, (has_toolchain ? toolchain : "-")
         in_step = 0
       }
     }
@@ -75,16 +78,10 @@ scan_steps() {
         in_step = 1
         step_indent = indent
         step_line = FNR
-        has_targets = 0
         has_toolchain = 0
         next
       }
       if (!in_step) next
-      if (key ~ /^(targets|target):/) {
-        has_targets = 1
-        targets = key
-        sub(/^[^:]*:[[:space:]]*/, "", targets)
-      }
       if (key ~ /^toolchain:/) {
         has_toolchain = 1
         toolchain = key
@@ -101,20 +98,12 @@ while IFS= read -r record; do
   rest=${record#*:}
   line=${rest%%:*}
   rest=${rest#*:}
-  targets=${rest%%:*}
-  toolchain=${rest#*:}
+  toolchain=$rest
   toolchain=$(sed -e 's/^"\(.*\)"$/\1/' -e "s/^'\\(.*\\)'\$/\\1/" <<<"$toolchain")
   where="${file#"$repo_root/"}:$line"
 
-  # A step that installs no extra target uses only the host std, which rustup provisions for the
-  # toolchain file's channel on demand. Those steps are unaffected.
-  [[ $targets != "-" ]] || continue
-  # An expression that resolves to the empty string installs nothing for that matrix leg, but the
-  # same step serves legs where it does not, so it still has to pin.
-  [[ $targets != "''" && $targets != '""' ]] || continue
-
   if [[ $toolchain == "-" ]]; then
-    fail "$where installs targets ($targets) but does not pin \`toolchain:\`, so they are installed for \`stable\` while cargo builds with $channel from rust-toolchain.toml"
+    fail "$where does not pin \`toolchain:\`, so it installs \`stable\` while cargo builds with $channel from rust-toolchain.toml"
     continue
   fi
   case "$toolchain" in
