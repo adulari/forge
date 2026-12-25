@@ -123,7 +123,7 @@ fn looks_like_path(token: &str) -> bool {
         || t.starts_with("../")
         || t.starts_with("file://")
         || t.starts_with("\\\\")
-        || (t.len() > 2 && t.as_bytes()[0].is_ascii_alphabetic() && &t[1..3] == ":\\")
+        || (t.len() > 2 && t.as_bytes()[0].is_ascii_alphabetic() && t.as_bytes()[1..3] == *br":\")
 }
 
 /// A path that names a file on someone's laptop: a home-directory location that is not here.
@@ -133,7 +133,7 @@ fn looks_foreign(path: &Path) -> bool {
     under("/home/")
         || under("/Users/")
         || s.starts_with("/mnt/c/Users/")
-        || (s.len() > 9 && s[1..].starts_with(":\\Users\\"))
+        || (s.len() > 9 && s.get(1..).is_some_and(|r| r.starts_with(":\\Users\\")))
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -343,6 +343,29 @@ mod tests {
             "directories are not attachable"
         );
         assert!(classify_paste("").is_none());
+    }
+
+    /// #1948: byte 3 of these words is inside a multi-byte character, so slicing `[1..3]` panicked.
+    #[test]
+    fn a_non_ascii_first_word_is_ordinary_text() {
+        for word in ["coöperatie", "façade", "\"coöperatie\"", "né:"] {
+            assert!(!looks_like_path(word), "{word}");
+        }
+        assert!(classify_paste("coöperatie met de gemeente").is_none());
+        assert!(classify_paste("façade").is_none());
+    }
+
+    #[test]
+    fn a_path_starting_with_a_multi_byte_character_is_not_sliced_through() {
+        assert!(!looks_foreign(Path::new("éénmalige-uitgaven")));
+        assert!(!looks_foreign(Path::new("€-overzicht.txt")));
+    }
+
+    #[test]
+    fn a_windows_drive_path_is_still_recognised() {
+        let p = r"C:\Users\jane\Desktop\shot.png";
+        assert!(looks_like_path(p));
+        assert!(looks_foreign(Path::new(p)));
     }
 
     #[test]
