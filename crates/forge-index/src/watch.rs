@@ -520,8 +520,7 @@ mod tests {
         }
     }
 
-    /// Serializes tests that create watchers: `inotify_watch_count` is process-wide, so a sibling
-    /// test's watcher would skew the before/after delta.
+    /// Serializes tests that create watchers, so their timing does not depend on each other.
     static WATCH_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
     fn fresh_root(tag: &str) -> PathBuf {
@@ -531,43 +530,39 @@ mod tests {
         root
     }
 
-    /// Number of inotify watches this process currently holds, from `/proc/self/fdinfo`. Linux only;
-    /// `None` elsewhere or when unreadable.
-    fn inotify_watch_count() -> Option<usize> {
-        if !cfg!(target_os = "linux") {
-            return None;
-        }
-        let mut total = 0;
-        for entry in std::fs::read_dir("/proc/self/fdinfo").ok()?.flatten() {
-            if let Ok(info) = std::fs::read_to_string(entry.path()) {
-                total += info
-                    .lines()
-                    .filter(|l| l.starts_with("inotify wd:"))
-                    .count();
-            }
-        }
-        Some(total)
-    }
+    /// Inodes under `root` that hold an inotify watch in this process, one entry per watch, from
+    /// `/proc/self/fdinfo`. Matching by inode ignores watchers owned by tests running in parallel
+    /// (issue #1444). `None` when unreadable.
+    #[cfg(target_os = "linux")]
+    fn watched_inodes_under(root: &Path) -> Option<Vec<u64>> {
+        use std::os::unix::fs::MetadataExt;
 
-    /// The process's inotify watch count once it has stopped moving. A watcher dropped by the
-    /// previous test closes its inotify fd on notify's own thread, a moment after `drop` returns;
-    /// reading the count in that window made the delta below off by that watcher's watches
-    /// (issue #1444).
-    fn settled_watch_count() -> Option<usize> {
-        let mut last = inotify_watch_count()?;
-        let mut stable_since = std::time::Instant::now();
-        let deadline = stable_since + Duration::from_secs(3);
-        while std::time::Instant::now() < deadline {
-            std::thread::sleep(Duration::from_millis(25));
-            let now = inotify_watch_count()?;
-            if now != last {
-                last = now;
-                stable_since = std::time::Instant::now();
-            } else if stable_since.elapsed() >= Duration::from_millis(250) {
-                break;
+        let mut tree = HashSet::new();
+        let mut pending = vec![root.to_path_buf()];
+        while let Some(dir) = pending.pop() {
+            tree.insert(std::fs::metadata(&dir).ok()?.ino());
+            for entry in std::fs::read_dir(&dir).ok()?.flatten() {
+                if entry.file_type().is_ok_and(|t| t.is_dir()) {
+                    pending.push(entry.path());
+                }
             }
         }
-        Some(last)
+
+        let mut watched = Vec::new();
+        for entry in std::fs::read_dir("/proc/self/fdinfo").ok()?.flatten() {
+            let Ok(info) = std::fs::read_to_string(entry.path()) else {
+                continue;
+            };
+            watched.extend(
+                info.lines()
+                    .filter(|l| l.starts_with("inotify wd:"))
+                    .filter_map(|l| l.split_whitespace().find_map(|f| f.strip_prefix("ino:")))
+                    .filter_map(|hex| u64::from_str_radix(hex, 16).ok())
+                    .filter(|ino| tree.contains(ino)),
+            );
+        }
+        watched.sort_unstable();
+        Some(watched)
     }
 
     #[test]
@@ -663,7 +658,6 @@ mod tests {
         assert!(dirs.contains(&root.join("src")));
         assert_eq!(dirs.len(), 2, "no build/VCS/dependency dirs: {dirs:?}");
 
-        let before = settled_watch_count();
         let reindexes = Arc::new(AtomicUsize::new(0));
         let r2 = Arc::clone(&reindexes);
         let w = build_watcher_with(
@@ -676,12 +670,14 @@ mod tests {
             },
         )
         .expect("watcher starts");
-        if let (Some(before), Some(after)) = (before, settled_watch_count()) {
-            assert_eq!(
-                after.checked_sub(before),
-                Some(2),
-                "one inotify watch per source directory ({before} before, {after} after)"
-            );
+        #[cfg(target_os = "linux")]
+        if let Some(watched) = watched_inodes_under(&root) {
+            use std::os::unix::fs::MetadataExt;
+
+            let mut expected =
+                [root.clone(), root.join("src")].map(|d| std::fs::metadata(d).unwrap().ino());
+            expected.sort_unstable();
+            assert_eq!(watched, expected, "one inotify watch per source directory");
         }
 
         // Churn in target/ (what a cargo build does) never reaches the worker.
