@@ -178,6 +178,7 @@ pub mod recall;
 mod recent_files;
 pub mod redact;
 mod refinement;
+mod rejected_tool_call;
 mod replay;
 mod review_evidence;
 mod review_gate;
@@ -5273,6 +5274,8 @@ mod tests {
 
     #[path = "outage_drill.rs"]
     mod outage_drill_tests;
+    #[path = "rejected_tool_call.rs"]
+    mod rejected_tool_call_tests;
     #[path = "turn_end_reason.rs"]
     mod turn_end_reason_tests;
 

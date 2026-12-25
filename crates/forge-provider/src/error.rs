@@ -70,7 +70,55 @@ pub fn is_transport_failure(text: &str) -> bool {
     .any(|marker| l.contains(marker))
 }
 
+/// Leads the message of a reply the provider threw away because its tool call was invalid.
+const REJECTED_TOOL_CALL: &str = "invalid tool call";
+
+/// Groq validates tool calls itself: when the model names a tool the request did not offer, or
+/// mangles the call, the reply is discarded and the request fails with `tool_use_failed`, carrying
+/// what the model wrote in `failed_generation`.
+pub(crate) fn rejected_tool_call(body: &serde_json::Value) -> Option<ProviderError> {
+    let err = body.get("error").unwrap_or(body);
+    if err.get("code").and_then(|c| c.as_str()) != Some("tool_use_failed") {
+        return None;
+    }
+    // The name can carry leaked control tokens (`send_message<|channel|>…`), so only its leading
+    // identifier is kept: this text goes back to the model.
+    let name: String = err
+        .get("failed_generation")
+        .and_then(|g| g.as_str())
+        .and_then(|g| g.split_once("\"name\":"))
+        .and_then(|(_, rest)| rest.trim_start().strip_prefix('"'))
+        .map(|rest| {
+            rest.chars()
+                .take_while(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.'))
+                .take(64)
+                .collect()
+        })
+        .unwrap_or_default();
+    Some(ProviderError::Unavailable(if name.is_empty() {
+        REJECTED_TOOL_CALL.to_string()
+    } else {
+        format!("{REJECTED_TOOL_CALL} `{name}`")
+    }))
+}
+
 impl ProviderError {
+    /// Whether the provider discarded the reply because the model's tool call was invalid. The
+    /// provider and the model are both healthy; the model needs telling, not a pause or a bench.
+    pub fn is_rejected_tool_call(&self) -> bool {
+        self.rejected_tool_call_name().is_some()
+    }
+
+    /// The tool name in a rejected call, empty when the provider did not report one; `None` for
+    /// any other error.
+    pub fn rejected_tool_call_name(&self) -> Option<&str> {
+        let Self::Unavailable(message) = self else {
+            return None;
+        };
+        let rest = message.strip_prefix(REJECTED_TOOL_CALL)?;
+        Some(rest.trim().trim_matches('`'))
+    }
+
     /// Whether the mesh should bench this model and fail over to another. True for
     /// rate-limit / unavailable / auth / capability / no-access; false for
     /// [`Request`](Self::Request) (would fail identically everywhere).
