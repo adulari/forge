@@ -34,6 +34,7 @@ pub(crate) fn is_outage(err: &forge_provider::ProviderError) -> bool {
         forge_provider::ProviderError::Overloaded { .. }
             | forge_provider::ProviderError::Unavailable(_)
     ) && !err.is_context_overflow()
+        && !err.is_rejected_tool_call()
 }
 
 /// How long to sleep before probe number `attempt` (1-based): the server's `Retry-After` clamped

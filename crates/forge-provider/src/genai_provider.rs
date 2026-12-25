@@ -3178,6 +3178,39 @@ mod tests {
         );
     }
 
+    /// Bodies from the weekly e2e (runs 47892996908, 49432142896): gpt-oss-20b invents a tool to
+    /// deliver its answer. Read as an outage, two of them ended the turn with "isn't available".
+    #[test]
+    fn a_rejected_tool_call_is_neither_an_outage_nor_an_incapability() {
+        let name = |e: &ProviderError| e.rejected_tool_call_name().map(str::to_string);
+        for (generation, expected) in [
+            (
+                r#"{"name": "send_message", "arguments": {"text": "TOOL_OK"}}"#,
+                "send_message",
+            ),
+            (
+                r#"{"name": "send_message<|channel|>commentary", "arg"#,
+                "send_message",
+            ),
+            ("not json at all", ""),
+        ] {
+            let event = serde_json::json!({
+                "code": "tool_use_failed",
+                "failed_generation": generation,
+                "message": "Tool call validation failed: function calling is not supported here",
+                "type": "invalid_request_error",
+            });
+            let streamed = classify_error_body(&event).expect("classified");
+            assert_eq!(name(&streamed).as_deref(), Some(expected), "{streamed:?}");
+            assert!(!streamed.is_permanent() && !streamed.is_context_overflow());
+
+            let http = serde_json::json!({ "error": event }).to_string();
+            let direct = classify_status(400, "HTTP error".into(), &http, None);
+            assert_eq!(name(&direct).as_deref(), Some(expected), "{direct:?}");
+        }
+        assert!(!ProviderError::Unavailable("503".into()).is_rejected_tool_call());
+    }
+
     /// "This account cannot call this model" and "this model is rate-limited right now" must not
     /// collapse into each other: different variant, different message, and a different bench
     /// duration (a permanent exclusion versus the server's own short cooldown).
