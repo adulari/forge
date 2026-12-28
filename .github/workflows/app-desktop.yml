@@ -267,7 +267,7 @@ jobs:
           targets: ${{ matrix.name == 'macos-x86_64' && 'x86_64-apple-darwin' || '' }}
 
       - if: matrix.name != 'linux-x86_64'
-        uses: Swatinem/rust-cache@eedcf2fb1c22f010a0eb66b92f378c110977f266
+        uses: Swatinem/rust-cache@770a4141d216c808f6a0edd5ce7e70f2a7731e2f
         with:
           workspaces: "mobile/src-tauri -> target"
           key: ${{ matrix.os }}

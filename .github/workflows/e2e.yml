@@ -60,7 +60,7 @@ jobs:
       # The self-hosted Arch leg skips it: target/ already persists on that box's local disk
       # between runs, so a network cache round-trip would be pure overhead on top of that.
       - if: matrix.label != 'archlinux'
-        uses: Swatinem/rust-cache@eedcf2fb1c22f010a0eb66b92f378c110977f266
+        uses: Swatinem/rust-cache@770a4141d216c808f6a0edd5ce7e70f2a7731e2f
 
       # The release binary uses the production store path unless FORGE_DB is explicit. Keep every
       # diagnostic and real-turn invocation on the runner's disposable workspace; the Arch runner
