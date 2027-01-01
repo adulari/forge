@@ -306,6 +306,65 @@ async fn adding_a_key_later_replaces_a_mirror_cache() {
     assert_eq!(cached_source(&ep), Source::OwnKey);
 }
 
+/// Rewrite the cache's timestamps: `fetched` and `checked` seconds ago.
+fn backdate(ep: &Endpoints, fetched: i64, checked: i64) {
+    let mut doc: Value =
+        serde_json::from_str(&std::fs::read_to_string(&ep.cache).unwrap()).unwrap();
+    doc["fetched_at"] = Value::from(now() - fetched);
+    doc["checked_at"] = Value::from(now() - checked);
+    std::fs::write(&ep.cache, serde_json::to_vec(&doc).unwrap()).unwrap();
+}
+
+/// An own-key cache whose next fetches all fail, plus the server that counts them.
+async fn own_key_cache_then_failures(dir: &tempfile::TempDir) -> (Server, Endpoints) {
+    let first = std::sync::atomic::AtomicBool::new(true);
+    let server = serve(Arc::new(move |_: &str| {
+        if first.swap(false, std::sync::atomic::Ordering::SeqCst) {
+            http(200, &[], API_BODY)
+        } else {
+            http(500, &[], "")
+        }
+    }))
+    .await;
+    let ep = endpoints(dir, &server, Some("secret"));
+    resolve(&ep, &[], false).await.unwrap();
+    assert_eq!(cached_source(&ep), Source::OwnKey);
+    assert_eq!(server.hits("/api"), 1);
+    (server, ep)
+}
+
+#[tokio::test]
+async fn a_failed_own_key_fetch_for_an_unrated_model_waits_out_the_retry_interval() {
+    let dir = tempfile::tempdir().unwrap();
+    let (server, ep) = own_key_cache_then_failures(&dir).await;
+    let ids = vec!["anthropic::brand-new-model".to_string()];
+
+    backdate(&ep, 2 * RETRY_SECS, 2 * RETRY_SECS);
+    for _ in 0..3 {
+        let scores = resolve(&ep, &ids, false).await.unwrap();
+        assert_eq!(scores.len(), 1, "the cached scores stay in use");
+    }
+    assert_eq!(server.hits("/api"), 2, "one attempt, then the interval");
+
+    backdate(&ep, 2 * RETRY_SECS, RETRY_SECS + 1);
+    resolve(&ep, &ids, false).await.unwrap();
+    assert_eq!(server.hits("/api"), 3, "an hour later it asks again");
+
+    resolve(&ep, &ids, true).await.unwrap();
+    assert_eq!(server.hits("/api"), 4, "force ignores the interval");
+}
+
+#[tokio::test]
+async fn a_failed_own_key_fetch_for_an_old_cache_waits_out_the_retry_interval() {
+    let dir = tempfile::tempdir().unwrap();
+    let (server, ep) = own_key_cache_then_failures(&dir).await;
+    backdate(&ep, SAFETY_TTL_SECS + 60, 2 * RETRY_SECS);
+    for _ in 0..3 {
+        resolve(&ep, &[], false).await.unwrap();
+    }
+    assert_eq!(server.hits("/api"), 2);
+}
+
 #[tokio::test]
 async fn ranking_disabled_means_no_data_and_no_fetch() {
     let mut config = forge_config::Config::default();
