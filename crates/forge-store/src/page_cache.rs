@@ -86,11 +86,6 @@ pub fn trim_while_scanning(db: &Path) -> ScanGuard {
     imp::start(vec![db.to_path_buf(), PathBuf::from(wal)])
 }
 
-#[cfg(unix)]
-pub fn macos_probe(fd: i32) -> i32 {
-    unsafe { libc::posix_fadvise(fd, 0, 0, libc::POSIX_FADV_DONTNEED) }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
