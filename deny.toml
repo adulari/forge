@@ -26,7 +26,7 @@ ignore = [
   # syntect 5.3 (dump load/store). No CVE; no safe upgrade. Revisit on the next syntect bump.
   "RUSTSEC-2025-0141",
   # zvariant, zbus_names, zvariant_derive: unmaintained only because they were folded into zbus 6.
-  # Pulled by keyring 3.6.3 -> zbus 4.4.0 (Linux secret-service). No CVE; no upgrade within keyring 3.
+  # Pulled by keyring 4.2.0 -> zbus 5.19.3 (Linux secret-service). No CVE; no upgrade within keyring 4.
   # Added 2026-10-18; drop when keyring moves to zbus >= 6.
   "RUSTSEC-2026-0370",
   "RUSTSEC-2026-0371",

@@ -30,13 +30,14 @@ toml = "1.1"
 toml_edit = "0.25"
 serde_ignored = "0.1"
 directories = "6"
-# Linux: the Secret Service backend (gnome-keyring/KWallet) persists to disk — unlike the
-# `linux-native` keyutils backend, which is wiped on logout/reboot (the "keyring keeps resetting"
-# bug). Use the `async-secret-service` impl (pure-Rust zbus) over `async-io` so it needs NO system
-# libdbus (`sync-secret-service` links libdbus-sys, which breaks builds on hosts without
-# libdbus-1-dev, incl. CI). `crypto-rust` supplies the transport cipher. Where the Secret Service
-# is unreachable (headless), the encrypted-file fallback in secret_store.rs takes over.
-keyring = { version = "3", features = ["apple-native", "windows-native", "async-secret-service", "async-io", "crypto-rust"] }
+# The default `v1` feature picks each platform's store: macOS Keychain, Windows Credential Manager,
+# and on Linux the Secret Service (gnome-keyring/KWallet) through pure-Rust zbus. The Secret Service
+# persists to disk — unlike the keyutils backend, which is wiped on logout/reboot (the "keyring
+# keeps resetting" bug) — and zbus needs NO system libdbus, which the `dbus-secret-service` store
+# links and which breaks builds on hosts without libdbus-1-dev, incl. CI. Entries written through
+# keyring 3 are found under the same names. Where the Secret Service is unreachable (headless), the
+# encrypted-file fallback in secret_store.rs takes over.
+keyring = "4.2.0"
 sha2 = "0.11"
 base64 = "0.23"
 rand = "0.10"

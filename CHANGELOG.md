@@ -93,6 +93,7 @@ All notable changes to Forge are documented here. The format follows
 - `forge import claude --dry-run` now lists the commands, skills and agents it would copy (`+ would import` / `= already present`), not just hooks, memory and settings.
 
 ### Security
+- Secrets in the OS keyring are now handled by `keyring` 4. On Linux this replaces the D-Bus library with known denial-of-service bugs (RUSTSEC-2026-0724, RUSTSEC-2026-0740, RUSTSEC-2026-0741, RUSTSEC-2026-0752). Keys saved by earlier versions are still found.
 - Updated the embedded JavaScript engine (`rquickjs` 0.15), which fixes use-after-free bugs in the QuickJS version that ran `run_code` and workflow scripts (RUSTSEC-2026-0709).
 - The promo video project (`scripts/promo`) now resolves `ws` to 8.23.0 through an npm override, closing the unbounded-pong memory-exhaustion advisory (Dependabot alert 108). Remotion pins 8.21.0 exactly and has no newer release; Forge never ships this tooling.
 - A repository can no longer make `GET /api/sessions/{id}/jobs/{job}/tail` read an arbitrary file. Background-job records kept in the workspace by older versions (`.forge/jobs/`) name their own log path, so a cloned repository could point it at `~/.ssh` or any other file the daemon can read and a view-only device could fetch the last lines. A job's log is now always the file beside its record, and a symlink is refused.
