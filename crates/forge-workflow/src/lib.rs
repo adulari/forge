@@ -132,14 +132,10 @@ pub async fn run_script_with_limits(
         rt.set_interrupt_handler(Some(Box::new(move || clock.sync_elapsed_ms() > cap)))
             .await;
     }
-    // Drives the runtime's internal job queue for as long as `rt` (and this future) lives — this
-    // is what lets multiple concurrently-awaited host-function calls (e.g. inside `parallel()`)
-    // actually make progress at once, not just one at a time. `DriveFuture` only holds a WEAK
-    // reference to the runtime, so it exits on its own once `rt` drops at the end of this
-    // function — do NOT `.abort()` it: that can interrupt QuickJS mid-operation and corrupt its
-    // internal GC bookkeeping (hit a real `JS_FreeRuntime` assertion failure doing exactly that
-    // during development). Fire-and-forget, exactly as proven in PR0's spike.
-    tokio::spawn(rt.drive());
+    // `async_with` below is the only driver: it runs queued jobs and every pending host-function
+    // call, so concurrent calls (e.g. inside `parallel()`) still progress together. Do NOT also
+    // spawn `rt.drive()`: a failed job is reported once, to whichever driver ran it, so a second
+    // one can swallow the interrupt of a runaway loop and leave the script unsettled forever.
 
     let ctx = AsyncContext::full(&rt)
         .await
@@ -169,6 +165,20 @@ pub async fn run_script_with_limits(
             js_to_json(&value).map_err(|e| format!("failed to read script result: {e}"))
         })
         .await;
+    let result = match result {
+        Ok(result) => result,
+        // Code after an `await` runs as a queued job. An interrupt cannot be caught by the script,
+        // so there it fails the job and arrives here, not as a rejection of the script's promise.
+        Err(job) => {
+            ctx.with(|ctx| -> Result<serde_json::Value, String> {
+                job.into_value(&ctx)
+                    .and_then(|exception| Err(ctx.throw(exception)))
+                    .catch(&ctx)
+                    .map_err(|e| format!("script error: {e}"))
+            })
+            .await
+        }
+    };
 
     // A QuickJS interrupt surfaces as a bare "interrupted" — spell out what tripped it so the
     // authoring model's retry fixes the loop instead of guessing.
@@ -506,6 +516,50 @@ mod tests {
             "stopped promptly, took {:?}",
             start.elapsed()
         );
+    }
+
+    /// Code after an `await` runs as a queued job, so its interrupt reaches the host as a failed
+    /// job and not as the script promise rejecting. Repeated, because which future runs the job is
+    /// a race whenever more than one drives the runtime.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_runaway_loop_after_an_await_is_interrupted_not_hung() {
+        for round in 0..20 {
+            let start = Instant::now();
+            let err = tokio::time::timeout(
+                Duration::from_secs(10),
+                run_script_with_limits(
+                    vec![agent_host_fn()],
+                    r#"(async () => { await agent("x"); while (true) {} })"#,
+                    Limits {
+                        max_sync_ms: 50,
+                        ..Limits::default()
+                    },
+                ),
+            )
+            .await
+            .unwrap_or_else(|_| panic!("round {round}: the script never settled"))
+            .unwrap_err();
+            // The timeout's own wakeup also re-polls the script, which would hide a lost one.
+            assert!(
+                start.elapsed() < Duration::from_secs(5),
+                "round {round}: settled only when something else woke it"
+            );
+            assert!(err.starts_with("script error: "), "same prefix: {err}");
+            assert!(err.contains("interrupted"), "keeps the cause: {err}");
+            assert!(err.contains("accidental infinite loop"), "hints: {err}");
+        }
+    }
+
+    #[tokio::test]
+    async fn an_error_thrown_after_an_await_keeps_its_own_text() {
+        let err = run_script(
+            vec![agent_host_fn()],
+            r#"(async () => { await agent("x"); throw new TypeError("bad shape"); })"#,
+        )
+        .await
+        .unwrap_err();
+        assert!(err.contains("bad shape"), "message preserved: {err}");
+        assert!(!err.contains("infinite loop"), "no false hint: {err}");
     }
 
     /// The sync-slice clock restarts at every host-function return — long AWAITS must not trip
