@@ -46,11 +46,11 @@ const API_URL: &str = "https://artificialanalysis.ai/api/v2/language/models/free
 /// Safety bound on pages followed per fetch (the list was 2 pages of 200 at the time of writing;
 /// the free tier has 100 requests per 24 h).
 const MAX_PAGES: u32 = 10;
-/// A 429 from the feed (seen in the mirror workflow) is retried this many times per page, waiting
-/// the server's `Retry-After` (capped) or `RATE_LIMIT_BACKOFF_SECS` times the attempt number.
+/// A 429 is retried this many times per page, and only when the server's `Retry-After` is at most
+/// `RATE_LIMIT_MAX_WAIT_SECS`. A longer or absent one can be the daily quota, which more requests
+/// only use up further: the mirror workflow spent 5 requests and 8 minutes on each such failure.
 const RATE_LIMIT_RETRIES: u32 = 4;
-const RATE_LIMIT_BACKOFF_SECS: u64 = 20;
-const RATE_LIMIT_MAX_WAIT_SECS: u64 = 120;
+const RATE_LIMIT_MAX_WAIT_SECS: u64 = 60;
 
 fn now() -> i64 {
     SystemTime::now()
@@ -237,7 +237,7 @@ async fn fetch_api(url: &str, key: &str) -> Result<Vec<Row>, String> {
         let sep = if url.contains('?') { '&' } else { '?' };
         let page_url = format!("{url}{sep}page={page}");
         let mut attempt = 0;
-        let (status, body) = loop {
+        let (status, retry_after, body) = loop {
             let resp = client
                 .get(&page_url)
                 .header("x-api-key", key)
@@ -255,18 +255,25 @@ async fn fetch_api(url: &str, key: &str) -> Result<Vec<Row>, String> {
                 .text()
                 .await
                 .map_err(|e| format!("reading the response from {url} failed: {e}"))?;
-            if status == reqwest::StatusCode::TOO_MANY_REQUESTS && attempt < RATE_LIMIT_RETRIES {
-                attempt += 1;
-                let wait = retry_after.unwrap_or(RATE_LIMIT_BACKOFF_SECS * u64::from(attempt));
-                tokio::time::sleep(Duration::from_secs(wait.min(RATE_LIMIT_MAX_WAIT_SECS))).await;
-                continue;
+            let short_wait = retry_after.filter(|secs| *secs <= RATE_LIMIT_MAX_WAIT_SECS);
+            match short_wait {
+                Some(secs)
+                    if status == reqwest::StatusCode::TOO_MANY_REQUESTS
+                        && attempt < RATE_LIMIT_RETRIES =>
+                {
+                    attempt += 1;
+                    tokio::time::sleep(Duration::from_secs(secs)).await;
+                }
+                _ => break (status, retry_after, body),
             }
-            break (status, body);
         };
         if !status.is_success() {
             let snippet: String = body.chars().take(200).collect();
+            let hint = retry_after
+                .map(|secs| format!(" (retry after {secs} s)"))
+                .unwrap_or_default();
             return Err(format!(
-                "{url} (page {page}) returned HTTP {status}: {}",
+                "{url} (page {page}) returned HTTP {status}{hint}: {}",
                 snippet.trim()
             ));
         }
@@ -378,16 +385,18 @@ async fn resolve(ep: &Endpoints, model_ids: &[String], force: bool) -> Option<Be
     let may_retry = |c: &Cache| now() - c.checked_at >= RETRY_SECS;
 
     if let Some(key) = ep.key.as_deref() {
-        // Own key: a cache from another source is upgraded once, then the rules are the original
-        // ones (new catalog model, 30-day backstop, daily refresh while coding indices are missing).
+        // Own key: a cache from another source is upgraded once, then a new catalog model, the
+        // 30-day backstop or a partly rated feed (daily) refetches. Always behind `may_retry`: a
+        // failed fetch leaves those conditions true, and the key has a small daily quota.
         let needs = force
             || match &cached {
                 None => true,
-                Some(c) if c.source != Source::OwnKey => may_retry(c),
                 Some(c) => {
-                    c.age > SAFETY_TTL_SECS
-                        || (c.age > PARTIAL_TTL_SECS && partly_rated(&c.rows))
-                        || has_new_model(c)
+                    may_retry(c)
+                        && (c.source != Source::OwnKey
+                            || c.age > SAFETY_TTL_SECS
+                            || (c.age > PARTIAL_TTL_SECS && partly_rated(&c.rows))
+                            || has_new_model(c))
                 }
             };
         if needs {

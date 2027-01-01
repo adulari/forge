@@ -154,3 +154,27 @@ async fn a_persistent_rate_limit_still_surfaces_as_an_error() {
     assert!(err.contains("429"), "{err}");
     assert_eq!(server.hits("/free"), 1 + RATE_LIMIT_RETRIES as usize);
 }
+
+#[tokio::test]
+async fn a_rate_limit_without_a_short_wait_costs_one_request() {
+    let server = serve(Arc::new(|req: &str| {
+        let body = r#"{"error":"Rate limit exceeded"}"#;
+        if req.starts_with("GET /silent") {
+            http(429, &[], body)
+        } else {
+            http(429, &[("retry-after", "7200")], body)
+        }
+    }))
+    .await;
+    for (path, hint) in [("/silent", "429"), ("/quota", "retry after 7200 s")] {
+        let err = tokio::time::timeout(
+            Duration::from_secs(10),
+            fetch_api(&format!("{}{path}", server.base), "k"),
+        )
+        .await
+        .unwrap_or_else(|_| panic!("{path} waited instead of giving up"))
+        .unwrap_err();
+        assert!(err.contains(hint), "{err}");
+        assert_eq!(server.hits(path), 1, "{path}");
+    }
+}

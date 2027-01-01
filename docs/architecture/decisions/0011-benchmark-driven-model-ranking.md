@@ -30,7 +30,9 @@ closed frontier and open models and is refreshed continuously.
 
 - **Sources, in precedence order** (`crates/forge-cli/src/benchmarks.rs`):
   1. **Your own key** — `ARTIFICIALANALYSIS_API_KEY` or the `artificialanalysis` keyring entry
-     (`forge auth artificialanalysis`). Fetched directly; cached with `source: own_key`.
+     (`forge auth artificialanalysis`). Fetched directly; cached with `source: own_key`. After any
+     attempt, failed or not, the next one waits an hour unless forced. HTTP 429 is retried only when
+     `Retry-After` is 60 s or less, because the free tier allows 100 requests a day.
   2. **The Forge mirror** (no key needed) — `https://forge.adulari.dev/data/benchmarks.json`, then
      `https://github.com/adulari/forge/releases/download/benchmarks-data/benchmarks.json`. A
      scheduled workflow (`.github/workflows/benchmarks-mirror.yml`, every 3 hours) fetches the feed
