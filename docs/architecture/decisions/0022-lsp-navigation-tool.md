@@ -28,5 +28,7 @@ is the part that survived critique.
 
 - With the flag off nothing is registered and the pool is built only for `lsp.enabled`.
 - Default-on needs LRU eviction of the single permit holder so one session's idle server cannot
-  starve others in the daemon, and a measured win on navigation-heavy tasks.
+  starve others in the daemon, and a measured win on navigation-heavy tasks. Measured 2027-01-02 for
+  Python: no win, because the models never called the tool
+  ([lsp-navigation.md](../../benchmarks/lsp-navigation.md)), so the flag stays off.
 - `rename_symbol`, `symbols`, other languages and prewarm are deferred.
