@@ -21,3 +21,7 @@ Python runs first. If no arm calls the tools there, the Rust and TypeScript task
 Fixed before the first run: model `gemini::gemini-3.8-flash`, and the released Forge 2.31.0 for
 Python. That release has `lsp` for Python but not `rename_symbol`, TypeScript or Rust, which need a
 build of `main`; so in the Python rename task the tool under test is `lsp references`.
+
+Changed during the run: the Gemini key ran out of prepaid credit after 11 attempts. The full
+3-attempt comparison therefore uses `codex-oauth::gpt-6-luna`, fixed before its first benchmark
+attempt, with all three arms run side by side. The Gemini attempts are reported separately.
