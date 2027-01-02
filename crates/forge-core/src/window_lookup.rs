@@ -105,7 +105,7 @@ impl Session {
             return true;
         };
         let window = self.effective_context_window(model) as usize;
-        let reserve = crate::output_planning_reserve_tokens(self.config.mesh.max_output_tokens);
+        let reserve = self.reply_reserve(model);
         let fixed = self
             .system_preamble()
             .iter()

@@ -256,6 +256,7 @@ impl Session {
             window_lookup: None,
             subagent_pin_free: None,
             overflow_window_cap: None,
+            request_limits: Default::default(),
             require_tool_call: false,
             repetition_pressure: 0,
             ledger: Default::default(),

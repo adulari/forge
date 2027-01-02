@@ -205,7 +205,12 @@ impl Session {
     }
 
     pub(crate) fn effective_context_window(&self, model: &str) -> u32 {
-        let window = self.base_context_window(model);
+        let window = match self.request_budget(model) {
+            Some(budget) => self
+                .base_context_window(model)
+                .min(u32::try_from(budget).unwrap_or(u32::MAX)),
+            None => self.base_context_window(model),
+        };
         // A context-overflow self-heal (see `overflow_window_cap`) lowers the usable window for the
         // rest of the turn so `transcript_with_preamble_and_tools` trims the sent view below the model's real
         // limit — needed when our o200k estimate diverges from the model's own tokenizer.
@@ -221,7 +226,7 @@ impl Session {
     /// active model each step so failover to a smaller-window model re-trims appropriately.
     pub(crate) fn transcript_for(&self, model: &str) -> Vec<Message> {
         let window = self.effective_context_window(model) as usize;
-        let reserve = output_planning_reserve_tokens(self.config.mesh.max_output_tokens) as usize;
+        let reserve = self.reply_reserve(model) as usize;
         // Real-token budget: window minus the reply reservation, with 5% headroom for the small
         // magnitude difference between our o200k counter and the target model's own tokenizer.
         // The planner and the finalizer read this view too, and the project instructions they used
@@ -294,6 +299,40 @@ impl Session {
         model: &str,
         specs: &[forge_provider::ToolSpec],
     ) -> Vec<Message> {
+        let preamble = self.request_head(model, specs);
+        let window = self.effective_context_window(model) as usize;
+        let reserve = self.reply_reserve(model) as usize;
+        let preamble_tokens: usize = preamble.iter().map(message_tokens).sum();
+        let tool_tokens = tool_spec_tokens(specs);
+        let budget_tokens = window
+            .saturating_sub(reserve)
+            .saturating_sub(preamble_tokens)
+            .saturating_sub(tool_tokens)
+            * 95
+            / 100;
+        let floor = self.elision_floor();
+        let mut trim = self.sticky_trim(floor);
+        let mut out = preamble;
+        let (view, dropped) = crate::context_pipeline::to_llm_floored_counted(
+            &self.transcript_within_limit(model, budget_tokens),
+            budget_tokens.max(256),
+            self.config.mesh.tool_result_context_token_budget,
+            floor,
+            &mut trim,
+        );
+        out.extend(crate::context_pipeline::mark_interrupted_user_turns(view));
+        self.trim_watch.last.set(dropped);
+        self.store_trim(floor, trim);
+        out
+    }
+
+    /// The part of a main-loop request that no trim touches: the system prompt with what the
+    /// advertised tools add to it, and the pinned session context.
+    pub(crate) fn request_head(
+        &self,
+        model: &str,
+        specs: &[forge_provider::ToolSpec],
+    ) -> Vec<Message> {
         let mut preamble = self.system_preamble();
         // Per-provider system-prompt override: when the user configured a custom prompt for this
         // model's namespace, swap it in for the base coding-agent prompt (always the first preamble
@@ -333,30 +372,7 @@ impl Session {
         // The pinned session context follows the stable prefix, so the provider can cache that
         // prefix on its own and only the block behind it moves when its content does.
         preamble.extend(self.pinned_context_message(Some(model)));
-        let window = self.effective_context_window(model) as usize;
-        let reserve = output_planning_reserve_tokens(self.config.mesh.max_output_tokens) as usize;
-        let preamble_tokens: usize = preamble.iter().map(message_tokens).sum();
-        let tool_tokens = tool_spec_tokens(specs);
-        let budget_tokens = window
-            .saturating_sub(reserve)
-            .saturating_sub(preamble_tokens)
-            .saturating_sub(tool_tokens)
-            * 95
-            / 100;
-        let floor = self.elision_floor();
-        let mut trim = self.sticky_trim(floor);
-        let mut out = preamble;
-        let (view, dropped) = crate::context_pipeline::to_llm_floored_counted(
-            &self.transcript,
-            budget_tokens.max(256),
-            self.config.mesh.tool_result_context_token_budget,
-            floor,
-            &mut trim,
-        );
-        out.extend(crate::context_pipeline::mark_interrupted_user_turns(view));
-        self.trim_watch.last.set(dropped);
-        self.store_trim(floor, trim);
-        out
+        preamble
     }
 
     /// System prompt for the architect planner phase. Instructs the planner to produce a concrete

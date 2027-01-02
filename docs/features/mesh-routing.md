@@ -1260,6 +1260,34 @@ uses, at most three times) before waiting again, and the warning says so and sug
 higher tokens-per-minute quota (AWS Service Quotas for Bedrock). A token throttle is not an
 overflow and is not benched in the health table.
 
+**Limits smaller than a default request** (`crates/forge-core/src/request_limit.rs`,
+`crates/forge-provider/src/token_limit.rs`). Groq's free tier takes 8,000 tokens per minute and
+answers a larger request with 413 `Request too large for model ... on tokens per minute (TPM): Limit
+8000, Requested 8598`. No wait admits that request, and the overflow path never gets down to it:
+each retry cuts the window to 55% (131K, 72K, 40K, 22K), and the system prompt and tool schemas are
+not trimmed at all. So `ProviderError::token_limit` reads `Limit` and `Requested` from the 413 and
+from the 429 (OpenAI words them the same way; daily and output-only limits are ignored), and the
+session remembers the limit for that model. From then on a request to it is built to fit:
+
+- When the fixed part (system prompt, tools, pinned context) is more than half the limit,
+  `spawn_agents`, `run_code` and `worktree` move behind `tool_search` and stay callable through
+  `tool_call`, and project instructions get a quarter of the room that is left. The cut is written
+  into the instructions the model reads, with the file to open for the rest, and shown as a warning.
+- The reply reserve is an eighth of the limit, at least 1,024 tokens, instead of 8,192. A configured
+  `mesh.max_output_tokens` is lowered to what the request leaves. With none configured none is sent.
+- Tool results are shortened so the newest round fits beside your message. Your own message is
+  never shortened.
+- `Requested` corrects Forge's token estimate for that model.
+
+A 429 inside the limit waits for the window as before, without the compaction, which would spend the
+same window on a summary. If the smallest request is still over the limit, nothing is sent: a pinned
+set moves to its next model, and otherwise the turn ends with an error that names the limit. Models
+whose provider never named a limit are sent exactly what they were sent before.
+
+Groq does not count the reply up front when no cap is sent: a request it billed as 5,252 input tokens
+was reported as `Requested 5301`. Whether it counts a cap that is sent is not verified, so the cap is
+kept inside the limit.
+
 **Bedrock error classification** (`crates/forge-provider/src/genai_provider/bedrock_error.rs`).
 The vendored genai Bedrock adapter keeps the exception type (the `:exception-type` stream header
 or the `x-amzn-ErrorType` HTTP header) in the error body as

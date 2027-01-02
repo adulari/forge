@@ -985,8 +985,14 @@ fn short(s: &str) -> String {
     let line = line
         .strip_prefix("Web stream error for model ")
         .unwrap_or(line);
-    if line.chars().count() > 160 {
-        let cut: String = line.chars().take(157).collect();
+    // A tokens-per-minute rejection puts its numbers last, past the model and organization ids.
+    let max = if crate::TokenLimit::parse(line).is_some() {
+        400
+    } else {
+        160
+    };
+    if line.chars().count() > max {
+        let cut: String = line.chars().take(max - 3).collect();
         format!("{cut}…")
     } else {
         line.to_string()
@@ -2617,6 +2623,38 @@ mod tests {
             matches!(status, ProviderError::RateLimited { .. }),
             "{status:?}"
         );
+    }
+
+    /// Groq puts the numbers behind the model and organization ids, past where a message is cut.
+    #[test]
+    fn a_token_limit_rejection_keeps_its_numbers() {
+        let message = |what: &str| {
+            format!(
+                "{what} for model `meta-llama/llama-4-scout-17b-16e-instruct` in organization \
+                 `org_00000000000000000000000000` service tier `on_demand` on tokens per minute \
+                 (TPM): Limit 8000, Used 0, Requested 8598, please reduce your message size and \
+                 try again. Need more tokens? Upgrade to Dev Tier today at \
+                 https://console.groq.com/settings/billing"
+            )
+        };
+        for (code, what) in [(413, "Request too large"), (429, "Rate limit reached")] {
+            let body = json!({"error":{"message": message(what), "type":"tokens","code":"rate_limit_exceeded"}});
+            let sent = classify_status(code, "HTTP error".into(), &body.to_string(), None);
+            let streamed = classify_error_body(&body).unwrap();
+            for error in [sent, streamed] {
+                assert!(error.is_rate_limited(), "{error:?}");
+                assert_eq!(
+                    error.token_limit(),
+                    Some(crate::TokenLimit {
+                        limit: 8_000,
+                        requested: 8_598
+                    }),
+                    "{error:?}"
+                );
+                assert_eq!(error.is_context_overflow(), code == 413, "{error:?}");
+                assert_eq!(error.is_token_throttle(), code == 429, "{error:?}");
+            }
+        }
     }
 
     #[test]

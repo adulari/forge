@@ -154,7 +154,7 @@ impl Session {
     /// What [`Self::transcript_fits`] allows a transcript: 80% of the window left after the reply.
     pub(crate) fn usable_window_tokens(&self, model: &str) -> u64 {
         let window = self.effective_context_window(model) as u64;
-        let reserve = output_planning_reserve_tokens(self.config.mesh.max_output_tokens) as u64;
+        let reserve = u64::from(self.reply_reserve(model));
         window.saturating_sub(reserve) * 8 / 10
     }
 

@@ -25,6 +25,7 @@
 //! sent only the rest; `lean_context::claude_md_covers` still catches an `AGENTS.md` that a
 //! `CLAUDE.md` carries by copy.
 
+mod clip;
 mod collect;
 mod rules;
 mod scoped;
@@ -34,6 +35,7 @@ mod tests;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
+pub(crate) use clip::clip;
 pub(crate) use rules::ScopedRule;
 pub(crate) use scoped::{touched_paths, ScopeState};
 
