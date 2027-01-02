@@ -10,6 +10,8 @@ pub(crate) fn error_kind(error: &forge_provider::ProviderError) -> &'static str 
         "rate_limited"
     } else if error.is_context_overflow() {
         "context_overflow"
+    } else if error.is_rejected_tool_call() {
+        "invalid_tool_call"
     } else if error.is_permanent() {
         "permanent"
     } else {
@@ -35,6 +37,7 @@ pub fn record_model_failure_in(
     // prompt on the same model is fine.
     if err.is_context_overflow()
         || err.is_token_throttle()
+        || err.is_rejected_tool_call()
         || crate::zero_retention::is_refusal(err)
     {
         return;

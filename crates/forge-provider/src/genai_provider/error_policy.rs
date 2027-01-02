@@ -109,6 +109,9 @@ fn classify_genai_error_unlogged(err: &genai::Error) -> ProviderError {
 /// A provider tweaking its prose no longer silently breaks classification — the typed field still
 /// carries the signal, and the per-provider contract tests assert each shape.
 pub(super) fn classify_error_body(body: &serde_json::Value) -> Option<ProviderError> {
+    if let Some(rejected) = crate::error::rejected_tool_call(body) {
+        return Some(rejected);
+    }
     let err = body.get("error").unwrap_or(body);
     let raw = body.to_string();
     let msg = err
@@ -491,6 +494,13 @@ pub(super) fn classify_status(
     body: &str,
     retry_after: Option<std::time::Duration>,
 ) -> ProviderError {
+    if let Some(rejected) = serde_json::from_str(body)
+        .ok()
+        .as_ref()
+        .and_then(crate::error::rejected_tool_call)
+    {
+        return rejected;
+    }
     let exhausted = quota_is_exhausted(&message) || quota_is_exhausted(body);
     // Prefer the provider's JSON error message over genai's generic "HTTP error" wrapper. Besides
     // producing useful diagnostics, this preserves optional-field names such as

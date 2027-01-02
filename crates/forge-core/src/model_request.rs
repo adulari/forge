@@ -97,13 +97,15 @@ pub(super) async fn request_provider_response(
             }
         };
     }
+    let mut corrections = crate::rejected_tool_call::Corrections::default();
     let resp = loop {
         // Bound what we send to the active model's context window (fetched/heuristic), so a
         // long conversation can't overflow it — which otherwise fails the turn as
         // "unavailable" on every model in the chain. Re-trimmed per model so failover to a
         // smaller-window model still fits. The immutable borrow ends before the block below.
         let sent = session.request_transcript(active_model, specs).await;
-        let sent = session.apply_vision_policy(active_model, sent).await;
+        let mut sent = session.apply_vision_policy(active_model, sent).await;
+        sent.extend(corrections.note());
         session.cache.stage(active_model, &sent, specs);
         let cache_key = session.main_loop_cache_key(active_model, specs, &checkpoint_ctx.session);
         // Auto-routed completions reserve a model before dispatch so independent sessions
@@ -349,6 +351,7 @@ pub(super) async fn request_provider_response(
                 throttle_recovery::shrink_context(session, active_model).await;
                 continue;
             }
+            Err(e) if corrections.accept(session, active_model, &e) => continue,
             Err(e) if failover_enabled && (e.is_retryable() || e.is_context_overflow()) => {
                 // Persist PERMANENT failures before applying pinned-model policy. A strict pin
                 // correctly makes *this* turn fail rather than switch models, but the finding
@@ -395,8 +398,7 @@ pub(super) async fn request_provider_response(
                 // Context overflow is excluded even though it rides `Unavailable`: after
                 // the compact retries above are spent, waiting can never shrink the input,
                 // so backing off would burn the whole outage budget on a lost cause.
-                let transient_outage =
-                    !e.is_permanent() && !e.is_rate_limited() && !e.is_context_overflow();
+                let transient_outage = crate::outage_wait::is_outage(&e);
                 let attended = session.presenter.is_attended();
                 match failover_policy(
                     pinned_turn,

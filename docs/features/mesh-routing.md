@@ -1209,6 +1209,12 @@ text every time; only a provider that actually answered can reject a model now
 (`ProviderError::is_unreachable`). A gateway that answers `Retry-After: 1` no longer exhausts the
 40-attempt cap inside a minute: the cap now hands over to the long wait.
 
+A reply the provider discards because its tool call was invalid (groq's `tool_use_failed`, usually a
+tool name the model made up) is not an outage either. The same model is asked again at once with a
+one-line correction in the request, up to 3 times (`crates/forge-core/src/rejected_tool_call.rs`).
+The correction is not stored in the transcript and the model is not benched. After that a pinned
+turn fails with the provider's reason and a routed turn moves down its chain.
+
 What each surface shows while it waits:
 
 - **Chat history**: one stored note when the wait starts (`⏸ <model>: provider down since 10:18
