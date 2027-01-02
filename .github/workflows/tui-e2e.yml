@@ -25,23 +25,39 @@ jobs:
     # Do not use the heavy/release labels: these are short process-level tests and should use one
     # of the other self-hosted Linux runners rather than joining the workspace compile backlog.
     runs-on: [self-hosted, linux, x64]
-    timeout-minutes: 15
+    # The step limits below are the real bounds: a step that runs out of time is a named failure,
+    # while the jobs that hit this limit when it was 15 minutes left no steps and no log behind.
+    timeout-minutes: 50
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
       - uses: dtolnay/rust-toolchain@4cda84d5c5c54efe2404f9d843567869ab1699d4
       # Per-job store, same reason as ci.yml's test job: these runners are persistent, so an unset
       # FORGE_DB lets the tests that open the default store share one file across every branch, and
       # a branch carrying a new migration then breaks unrelated PRs built from an older main.
-      - name: Run ignored CLI and TUI end-to-end tests
-        run: cargo test --locked -p forge-agent --test tui_e2e --test mcp_serve_e2e -- --ignored
+      # The build is the opposite: it should outlive the job. checkout's `git clean` deletes the
+      # workspace `target/`, so without this every run compiled the workspace cold (see ci.yml).
+      - name: Use persistent Cargo target dir
+        run: bash scripts/ci/cargo-cache-env.sh ci vendor
+      - name: Build the end-to-end tests
+        run: cargo test --locked -p forge-agent --test tui_e2e --test mcp_serve_e2e --no-run
+        timeout-minutes: 30
         env:
           FORGE_DB: ${{ runner.temp }}/forge-ci-tui-e2e.db
+      - name: Run ignored CLI and TUI end-to-end tests
+        run: cargo test --locked -p forge-agent --test tui_e2e --test mcp_serve_e2e -- --ignored
+        timeout-minutes: 12
+        env:
+          FORGE_DB: ${{ runner.temp }}/forge-ci-tui-e2e.db
+      - name: Bound persistent build cache
+        if: always()
+        run: bash scripts/ci/trim-runner-cache.sh
 
 
   # Opens one tracking issue when this workflow goes red and closes it when it is green again, so a
   # scheduled or release failure is not silent. Hosted runner on purpose: it must still report when
   # the self-hosted runners are the thing that is down. Main-only, never PR CI; `cancelled` and
-  # `skipped` legs are neutral (see scripts/ci/report-workflow-status.sh).
+  # `skipped` legs are neutral, a job that hit its time limit is red (see
+  # scripts/ci/report-workflow-status.sh).
   report:
     name: report status to tracking issue
     needs: [ignored-e2e]
@@ -52,6 +68,7 @@ jobs:
       contents: read
       issues: write
       actions: read
+      checks: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:

@@ -155,4 +155,4 @@ The actions in `eas-update.yml` are pinned by commit SHA and bumped by Dependabo
 
 ## Failure reporting
 
-`eas-update.yml` and `mobile-ota-reconcile.yml` each end with a `report` job that runs on main only (never on pull requests) on a hosted runner. It opens one tracking issue when the workflow goes red and closes it when the workflow is green again; cancelled and skipped runs are neutral. It does not change what the update or reconcile jobs publish.
+`eas-update.yml` and `mobile-ota-reconcile.yml` each end with a `report` job that runs on main only (never on pull requests) on a hosted runner. It opens one tracking issue when the workflow goes red and closes it when the workflow is green again; cancelled and skipped runs are neutral, but a job that ran into its time limit counts as red. A failing job or step that the previous report did not list is named at the top of the comment. It does not change what the update or reconcile jobs publish.

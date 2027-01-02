@@ -50,6 +50,8 @@ jobs:
     # subsequent runs are test execution only. 180 min leaves room for a slow default of 15 runs
     # without letting a hang sit on the bottleneck runner indefinitely.
     timeout-minutes: 180
+    outputs:
+      flake: ${{ steps.hunt.outputs.flake }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
       - uses: dtolnay/rust-toolchain@4cda84d5c5c54efe2404f9d843567869ab1699d4
@@ -70,7 +72,12 @@ jobs:
           # Losing that log is how the cause of a race gets lost — see the script's header.
           FLAKE_OUT="$PWD/flake-out" bash scripts/flake-hunt.sh "$RUNS" $CARGO_ARGS \
             2>&1 | tee flake-out/summary.txt
-          echo "status=${PIPESTATUS[0]}" >>"$GITHUB_OUTPUT"
+          status=${PIPESTATUS[0]}
+          echo "status=$status" >>"$GITHUB_OUTPUT"
+          # Runs that fail without naming a test (a build error, a crash) are not a flake.
+          if [ "$status" != 0 ] && [ -s flake-out/failed-tests.txt ]; then
+            echo "flake=true" >>"$GITHUB_OUTPUT"
+          fi
 
       - name: Persist per-test trend and flag threshold breaches
         if: always()
@@ -79,6 +86,7 @@ jobs:
           HUNT_STATUS: ${{ steps.hunt.outputs.status || 'unknown' }}
         run: |
           set -euo pipefail
+          mkdir -p flake-out
           # Keep one bounded, machine-readable record per run. GitHub retains these artifacts for
           # 90 days, so the artifact list is a rolling trend without committing generated state to
           # the repository or making this advisory workflow mutate source branches.
@@ -133,7 +141,7 @@ jobs:
           retention-days: 90
 
       - name: Report flaky tests on a single tracking issue
-        if: always() && steps.hunt.outputs.status != '0'
+        if: always() && steps.hunt.outputs.flake == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
@@ -167,8 +175,10 @@ jobs:
             gh issue create --title "$TITLE" --body-file body.md
           fi
 
+      # The outcome check matters: a hunt that never started has no status, and Actions evaluates
+      # an unset value as equal to '0'.
       - name: Close the tracking issue after a clean run
-        if: always() && steps.hunt.outputs.status == '0'
+        if: always() && steps.hunt.outcome == 'success' && steps.hunt.outputs.status == '0'
         env:
           GH_TOKEN: ${{ github.token }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
@@ -191,3 +201,37 @@ jobs:
       - name: Bound persistent build cache
         if: always()
         run: bash scripts/ci/trim-runner-cache.sh
+
+  # Opens one tracking issue when this workflow goes red and closes it when it is green again, so a
+  # scheduled or release failure is not silent. Hosted runner on purpose: it must still report when
+  # the self-hosted runners are the thing that is down. Main-only, never PR CI; `cancelled` and
+  # `skipped` legs are neutral, a job that hit its time limit is red (see
+  # scripts/ci/report-workflow-status.sh).
+  #
+  # A hunt that found a flake did its job and has reported it on the flake issue above, so it is
+  # skipped here. What is left is the hunt itself breaking: toolchain, build, lost runner, time limit.
+  report:
+    name: report status to tracking issue
+    needs: [hunt]
+    if: ${{ always() && needs.hunt.outputs.flake != 'true' && github.ref == 'refs/heads/main' && github.event_name != 'pull_request' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      issues: write
+      actions: read
+      checks: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          sparse-checkout: scripts/ci
+      - name: Open, update or close the tracking issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NEEDS_JSON: ${{ toJSON(needs) }}
+          WORKFLOW_NAME: ${{ github.workflow }}
+          RUN_ID: ${{ github.run_id }}
+          SHA: ${{ github.sha }}
+          REPO: ${{ github.repository }}
+          SERVER_URL: ${{ github.server_url }}
+        run: bash scripts/ci/report-workflow-status.sh
