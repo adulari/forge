@@ -74,7 +74,8 @@ nothing is inlined.
   because tsserver answers the first requests before it has loaded the program. A missing binary
   names `npm i -g typescript-language-server typescript`. Results in `node_modules` or `lib.d.ts`
   follow the same out-of-workspace rule as Python library results (path rules, body inlined).
-- The flag stays default off for now (the live-server pool is LRU-evicted, see below).
+- The flag stays default off: in a January 2027 benchmark on Python tasks two models never called the
+  tool, deferred or promoted ([results](../benchmarks/lsp-navigation.md)).
 - Server choice: `[lsp.servers.python]` if set, else the first of `ty server`,
   `pyright-langserver --stdio`, `basedpyright-langserver --stdio` found on `PATH`.
   `forge doctor` prints the resolved choice.
