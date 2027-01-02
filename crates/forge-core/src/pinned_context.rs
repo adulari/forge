@@ -174,7 +174,18 @@ impl Session {
             .iter()
             .filter(|file| !(bridged_claude && file.claude_loads))
             .filter(|file| !self.transcript_carries(|text| text.trim() == file.body.trim()));
-        if let Some(body) = instructions::render(files, self.workspace.root()) {
+        let root = self.workspace.root();
+        let body = match model
+            .or(self.gauge_model.as_deref())
+            .and_then(|model| self.instruction_cap(model))
+        {
+            Some((cap, limit)) => {
+                let files: Vec<_> = files.collect();
+                instructions::render(&instructions::clip(&files, root, cap, limit), root)
+            }
+            None => instructions::render(files, root),
+        };
+        if let Some(body) = body {
             sections.push(format!("## Project instructions\n{body}"));
         }
         if let Some(memories) = self

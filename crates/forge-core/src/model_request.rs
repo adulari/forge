@@ -102,10 +102,14 @@ pub(super) async fn request_provider_response(
         // long conversation can't overflow it — which otherwise fails the turn as
         // "unavailable" on every model in the chain. Re-trimmed per model so failover to a
         // smaller-window model still fits. The immutable borrow ends before the block below.
+        let fitted = session.specs_within_limit(active_model, specs);
+        let specs = fitted.as_ref();
         let sent = session.request_transcript(active_model, specs).await;
         let sent = session.apply_vision_policy(active_model, sent).await;
         session.cache.stage(active_model, &sent, specs);
         let cache_key = session.main_loop_cache_key(active_model, specs, &checkpoint_ctx.session);
+        let over_limit = session.over_request_limit(active_model, &sent, specs);
+        let cannot_fit = over_limit.is_some();
         // Auto-routed completions reserve a model before dispatch so independent sessions
         // can distribute across the fallback chain. Explicit pins deliberately bypass this
         // scheduler: their existing pin outage/failover policy remains authoritative.
@@ -136,6 +140,8 @@ pub(super) async fn request_provider_response(
             forge_config::unsendable_reason(active_model, &session.config.mesh.disabled)
         {
             Err(forge_provider::ProviderError::Auth(refusal))
+        } else if let Some(too_large) = over_limit {
+            Err(too_large)
         } else {
             crate::error_report::note_request(active_model, session.temper().label());
             session.presenter.emit(PresenterEvent::ProviderRequest {
@@ -151,6 +157,7 @@ pub(super) async fn request_provider_response(
                 active_model.as_str(),
                 decision.and_then(|d| d.effort).or(session.pinned_effort),
             );
+            let output_cap = session.limited_output_cap(active_model, &sent, specs);
             let provider = &session.provider;
             let presenter = &mut session.presenter;
             // Bump on every stream event so the idle watchdog can distinguish a live
@@ -211,6 +218,7 @@ pub(super) async fn request_provider_response(
                 reuse_response_chain,
                 response_chain_prefix_tokens: completion_prefix_tokens(&sent, specs),
                 require_tool_call: std::mem::take(&mut session.require_tool_call),
+                max_output_tokens: output_cap,
                 echo_reasoning: session.config.harness.family_echoes_reasoning(active_model),
                 ..CompletionOptions::default()
             };
@@ -241,41 +249,14 @@ pub(super) async fn request_provider_response(
             )
             .await
         };
-        if let Err(error) = &result {
-            let error_kind = crate::model_failure_record::error_kind(error);
-            let _ = session.store.record_mesh_outcome(&MeshOutcome {
-                session_id: session.id.clone(),
-                model: active_model.clone(),
-                tier: decision.map_or(TaskTier::Standard, |d| d.tier),
-                started_at: attempt_started_at,
-                completed_at: std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .map_or(0, |elapsed| elapsed.as_secs() as i64),
-                latency_ms: attempt_started.elapsed().as_millis() as u64,
-                outcome: "failure".to_string(),
-                error_kind: Some(error_kind.to_string()),
-                failover_hop,
-                tool_calls: 0,
-                verified_completion: false,
-            });
-        }
+        crate::model_failure_record::record_attempt(
+            session,
+            (active_model.as_str(), decision, failover_hop),
+            (attempt_started_at, attempt_started),
+            &result,
+        );
         match result {
             Ok(r) => {
-                let _ = session.store.record_mesh_outcome(&MeshOutcome {
-                    session_id: session.id.clone(),
-                    model: active_model.clone(),
-                    tier: decision.map_or(TaskTier::Standard, |d| d.tier),
-                    started_at: attempt_started_at,
-                    completed_at: std::time::SystemTime::now()
-                        .duration_since(std::time::UNIX_EPOCH)
-                        .map_or(0, |elapsed| elapsed.as_secs() as i64),
-                    latency_ms: attempt_started.elapsed().as_millis() as u64,
-                    outcome: "success".to_string(),
-                    error_kind: None,
-                    failover_hop,
-                    tool_calls: r.tool_calls.len() as u32,
-                    verified_completion: !r.wants_tools(),
-                });
                 // A completed turn retires this model's bench AND its provider's auth exclusion:
                 // the strongest possible liveness evidence, produced for free. Nothing else in the
                 // runtime re-probes, so before this a wrong exclusion outlived every observation
@@ -333,6 +314,10 @@ pub(super) async fn request_provider_response(
                     None => return Err(e.into()),
                 }
             }
+            // The rejection names the account's own limit: fit the next request to it. Every pass
+            // lowers the budget below the size just refused, so this ends in a request that fits
+            // or in `over_request_limit`.
+            Err(e) if session.learn_request_limit(active_model, &e, &sent, specs) => continue,
             // Context-overflow self-heal — a SEPARATE arm, NOT nested in the `is_retryable`
             // arm below where it used to sit DEAD: an over-window input is a non-retryable
             // `Request` error (is_retryable() == false), so that guard never admitted it and
@@ -341,7 +326,7 @@ pub(super) async fn request_provider_response(
             // trims the sent view harder. Non-destructive (the stored transcript is untouched)
             // and convergent even when our o200k estimate diverges from the model's own
             // tokenizer — each retry multiplies the cap down. Bounded by `compact_retries`.
-            Err(e) if *compact_retries < 3 && e.is_context_overflow() => {
+            Err(e) if *compact_retries < 3 && e.is_context_overflow() && !cannot_fit => {
                 *compact_retries += 1;
                 session.presenter.emit(PresenterEvent::Warning(format!(
                 "{active_model}: input exceeded the context window — trimming context and retrying"
@@ -408,7 +393,9 @@ pub(super) async fn request_provider_response(
                     // provider, so honouring the pin here only converts a recoverable turn into
                     // a dead one. A genuine capability mismatch is NOT included — that one is
                     // about the pinned model itself and must still surface.
-                    e.is_credential_failure(),
+                    // A request the model's limit can never admit is the same kind of dead end, and
+                    // what is left of the chain is the rest of the set the user pinned.
+                    e.is_credential_failure() || (cannot_fit && !chain.as_slice().is_empty()),
                 ) {
                     FailoverPolicy::SwitchModels => {} // fall through to wait/bench/chain
                     // Pinned rate-limit backoff (fix 1): a pin must pin. Retry the SAME
@@ -428,7 +415,10 @@ pub(super) async fn request_provider_response(
                             _ => None,
                         };
                         let attempt = *pinned_rl_attempts + 1;
-                        let compacting = throttles.observe(&e);
+                        // A request fitted to a known limit only has to wait for its window;
+                        // compacting would spend that window on the summary.
+                        let compacting =
+                            throttles.observe(&e) && session.request_budget(active_model).is_none();
                         let jitter = wall_clock_jitter();
                         let delay = pinned_backoff_delay(attempt, retry_after, jitter);
                         let budget = std::time::Duration::from_secs(PINNED_RL_TOTAL_WAIT_SECS);

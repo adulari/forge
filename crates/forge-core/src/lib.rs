@@ -18,7 +18,7 @@ use forge_mesh::{
     SessionAffinity,
 };
 use forge_provider::{CompletionOptions, Provider, StreamEvent, ToolSpec};
-use forge_store::{MeshOutcome, Store};
+use forge_store::Store;
 use forge_tools::ToolRegistry;
 use forge_types::{
     EffortLevel, LoopOutcome, Message, ModelHealth, PermissionDecision, PermissionMode,
@@ -229,6 +229,7 @@ pub mod git_guard;
 pub mod project_ops;
 pub mod project_registry;
 pub mod remote_url;
+mod request_limit;
 mod spend_guard;
 mod turn_context;
 pub mod turn_contract;
@@ -1721,6 +1722,8 @@ pub struct Session {
     /// model that armed it, so a mid-turn failover to a DIFFERENT (e.g. larger-window) model ignores
     /// a cap derived from the overflowing model's window instead of needlessly over-trimming it.
     overflow_window_cap: Option<(String, u32)>,
+    /// Tokens-per-minute limits providers named this session (request_limit.rs).
+    request_limits: request_limit::RequestLimits,
     /// The next main-loop request must answer with a tool call. Armed by a stall nudge while tasks
     /// are open; consumed by that one request.
     require_tool_call: bool,
@@ -5229,6 +5232,9 @@ mod tests {
 
     #[path = "failure_streak_reset.rs"]
     mod failure_streak_reset_tests;
+
+    #[path = "request_limit.rs"]
+    mod request_limit_tests;
 
     #[path = "token_throttle.rs"]
     mod token_throttle_tests;

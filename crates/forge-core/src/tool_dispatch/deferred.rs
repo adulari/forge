@@ -25,10 +25,18 @@ impl Session {
     /// aliases (`mcp_search_tools`/`mcp_call`) in neither: `tool_search`/`tool_call` cover them.
     /// The flag says whether external MCP servers are connected.
     fn deferred_partition(&self, full: Vec<ToolSpec>) -> (Vec<ToolSpec>, Vec<ToolSpec>, bool) {
+        self.partition_with(full, |n| self.is_direct_core(n))
+    }
+
+    fn partition_with(
+        &self,
+        full: Vec<ToolSpec>,
+        core: impl Fn(&str) -> bool,
+    ) -> (Vec<ToolSpec>, Vec<ToolSpec>, bool) {
         let alias = |s: &ToolSpec| deferred_tools::MCP_ALIASES.contains(&s.name.as_str());
         let external = full.iter().any(alias);
         let full: Vec<ToolSpec> = full.into_iter().filter(|s| !alias(s)).collect();
-        let (core, deferred) = deferred_tools::partition_by(full, |n| self.is_direct_core(n));
+        let (core, deferred) = deferred_tools::partition_by(full, core);
         (core, deferred, external)
     }
 
@@ -39,6 +47,30 @@ impl Session {
             return full;
         }
         let (core, deferred, external) = self.deferred_partition(full);
+        let mut specs = deferred_tools::lean_surface(core, &deferred, external);
+        specs.sort_by(|left, right| left.name.cmp(&right.name));
+        specs
+    }
+
+    /// `specs` with the [`LIMIT_DEFERRED`](crate::request_limit::LIMIT_DEFERRED) tools moved behind
+    /// `tool_search`, for a model whose provider caps the size of a request. With the lean surface
+    /// off every tool outside the core moves too.
+    pub(crate) fn limit_deferred_specs(&self, specs: &[ToolSpec]) -> Vec<ToolSpec> {
+        let meta = [deferred_tools::TOOL_SEARCH, deferred_tools::TOOL_CALL];
+        let stays = |name: &str| {
+            self.is_direct_core(name) && !crate::request_limit::LIMIT_DEFERRED.contains(&name)
+        };
+        if specs.iter().all(|s| stays(&s.name)) {
+            return specs.to_vec();
+        }
+        let mut full = self.full_tool_specs();
+        full.retain(|s| !self.turn_removes_tool(&s.name));
+        let (_, deferred, external) = self.partition_with(full, stays);
+        let core = specs
+            .iter()
+            .filter(|s| stays(&s.name) && !meta.contains(&s.name.as_str()))
+            .cloned()
+            .collect();
         let mut specs = deferred_tools::lean_surface(core, &deferred, external);
         specs.sort_by(|left, right| left.name.cmp(&right.name));
         specs
@@ -151,7 +183,9 @@ impl Session {
             .get("query")
             .and_then(serde_json::Value::as_str)
             .unwrap_or_default();
-        let (_, deferred, external) = self.deferred_partition(self.full_tool_specs());
+        let (_, deferred, external) = self.partition_with(self.full_tool_specs(), |n| {
+            self.is_direct_core(n) && !self.deferred_by_limit(n)
+        });
         let builtin = (!deferred_tools::matches(&deferred, query).is_empty() || !external)
             .then(|| deferred_tools::search(&deferred, query));
         let mcp = match (self.mcp.clone(), external) {

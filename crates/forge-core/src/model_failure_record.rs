@@ -17,6 +17,38 @@ pub(crate) fn error_kind(error: &forge_provider::ProviderError) -> &'static str 
     }
 }
 
+/// One dispatch attempt in the mesh outcome ledger, whichever way it ended.
+pub(crate) fn record_attempt(
+    session: &crate::Session,
+    (model, decision, failover_hop): (&str, Option<&forge_mesh::RoutingDecision>, u32),
+    (started_at, started): (i64, std::time::Instant),
+    result: &Result<forge_provider::ModelResponse, forge_provider::ProviderError>,
+) {
+    let answer = result.as_ref().ok();
+    let _ = session
+        .store
+        .record_mesh_outcome(&forge_store::MeshOutcome {
+            session_id: session.id.clone(),
+            model: model.to_string(),
+            tier: decision.map_or(forge_types::TaskTier::Standard, |d| d.tier),
+            started_at,
+            completed_at: std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |elapsed| elapsed.as_secs() as i64),
+            latency_ms: started.elapsed().as_millis() as u64,
+            outcome: if answer.is_some() {
+                "success"
+            } else {
+                "failure"
+            }
+            .to_string(),
+            error_kind: result.as_ref().err().map(|e| error_kind(e).to_string()),
+            failover_hop,
+            tool_calls: answer.map_or(0, |r| r.tool_calls.len() as u32),
+            verified_completion: answer.is_some_and(|r| !r.wants_tools()),
+        });
+}
+
 /// Store-level body of [`Session::record_model_failure`], free so a detached side-call task that
 /// owns only an `Arc<Store>` records failures through the SAME classifier as the main path.
 pub fn record_model_failure_in(

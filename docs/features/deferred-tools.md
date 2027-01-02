@@ -63,6 +63,10 @@ lean_core_extra = ["web_fetch"]  # deferred tools to keep advertised
 (`mesh.bridge_lean`, `FORGE_BRIDGE_LEAN`) and its measured core set, which leaves `ask_user` and
 `spawn_agents` out.
 
+When a provider has named a tokens-per-minute limit that a normal request nearly fills (Groq's free
+tier), `spawn_agents`, `run_code` and `worktree` are deferred too, for that model and that session
+only. See "Limits smaller than a default request" in [mesh-routing.md](mesh-routing.md).
+
 ## 4. Not changed (yet)
 
 - `present_plan` is still advertised only in Plan mode, and Plan mode still appends its shell note
