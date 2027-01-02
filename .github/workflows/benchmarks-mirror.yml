@@ -127,7 +127,8 @@ jobs:
   # Opens one tracking issue when this workflow goes red and closes it when it is green again, so a
   # scheduled or release failure is not silent. Hosted runner on purpose: it must still report when
   # the self-hosted runners are the thing that is down. Main-only, never PR CI; `cancelled` and
-  # `skipped` legs are neutral (see scripts/ci/report-workflow-status.sh).
+  # `skipped` legs are neutral, a job that hit its time limit is red (see
+  # scripts/ci/report-workflow-status.sh).
   report:
     name: report status to tracking issue
     needs: [publish]
@@ -138,6 +139,7 @@ jobs:
       contents: read
       issues: write
       actions: read
+      checks: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
