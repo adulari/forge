@@ -12,7 +12,8 @@ use crate::bench::BenchmarkScores;
 
 /// Divisor that maps an Artificial Analysis index (~0–70, frontier ≈ 60) onto the same 0–3-ish
 /// "quality" scale the family heuristic produced, so cost/conservation terms layered on top in the
-/// catalog keep working unchanged (a ~60 index ≈ quality 3.0).
+/// catalog keep working unchanged (a ~60 index ≈ quality 3.0). One value serves both index scales:
+/// v5 pushed the middle of the field down but left the frontier where it was (55–65).
 /// Documented in docs/features/mesh-routing.md; value asserted in sync by `doc_sync::mesh_routing_doc_matches_live_constants`.
 pub(crate) const BENCH_INDEX_DIVISOR: f64 = 20.0;
 
@@ -127,15 +128,38 @@ pub(crate) fn quality_class(id: &str) -> u8 {
 }
 
 /// Minimum Artificial Analysis intelligence index that qualifies a model as "frontier-class" for
-/// the conservation guard (Complex alternative) and overview stats. Calibrated to exclude
-/// nominally-large but measurably-weak older models (Llama 3.3 70B = 10.0, Hermes 405B = 9.0)
-/// while including capable modern ones (DeepSeek R1 = 20.1, Gemini 2.5 Pro = 27.0).
-pub(crate) const FRONTIER_BENCH_THRESHOLD: f64 = 20.0;
+/// the conservation guard (Complex alternative) and overview stats, on the v5 scale. It is the
+/// older bar of 20 ([`FRONTIER_BENCH_THRESHOLD_PRE_V5`]) carried through the 13 models published
+/// on both scales, which puts 20 at 9.6, so the same models qualify as before.
+pub(crate) const FRONTIER_BENCH_THRESHOLD: f64 = 9.6;
 
 /// Minimum intelligence index for a "capable mid" model — used in the Standard-tier conservation
-/// guard. Excludes the weakest small models (Llama 3.1 8B = 6.1, GPT-4o-mini = 6.9) while
-/// retaining capable ones (Llama 3.3 70B = 10.0, GPT-4o = 12.3).
-pub(crate) const CAPABLE_BENCH_THRESHOLD: f64 = 8.0;
+/// guard — on the v5 scale. The older bar of 8 lands at 2.4.
+pub(crate) const CAPABLE_BENCH_THRESHOLD: f64 = 2.4;
+
+/// The same two bars for data read before Intelligence Index v5: the snapshot bundled with a build,
+/// an old cache, or the mirror until its first v5 publish. Calibrated to exclude nominally-large but
+/// measurably-weak older models (Hermes 405B = 9.0) and the weakest small ones (Llama 3.1 8B = 6.1).
+pub(crate) const FRONTIER_BENCH_THRESHOLD_PRE_V5: f64 = 20.0;
+pub(crate) const CAPABLE_BENCH_THRESHOLD_PRE_V5: f64 = 8.0;
+
+fn frontier_threshold(bench: &BenchmarkScores) -> f64 {
+    if bench.is_v5_scale() {
+        FRONTIER_BENCH_THRESHOLD
+    } else {
+        FRONTIER_BENCH_THRESHOLD_PRE_V5
+    }
+}
+
+/// Whether a model is at least a capable mid: measured against the bar for the data's own scale,
+/// else by the name heuristic.
+pub(crate) fn is_capable_b(id: &str, bench: Option<&BenchmarkScores>) -> bool {
+    match bench.and_then(|b| Some((b, b.score_for(id)?))) {
+        Some((b, s)) if b.is_v5_scale() => s.intelligence >= CAPABLE_BENCH_THRESHOLD,
+        Some((_, s)) => s.intelligence >= CAPABLE_BENCH_THRESHOLD_PRE_V5,
+        None => quality_class(id) >= 2,
+    }
+}
 
 /// Ranking demotion for models with unreliable STRUCTURED tool-calling. Forge is a tool-driven
 /// harness: a model that emits tool calls as TEXT instead of structured calls is a poor pick even
@@ -161,7 +185,7 @@ pub(crate) fn tool_reliability_penalty(id: &str) -> f64 {
 }
 
 /// Whether a model id reads as frontier-class — benchmark-aware when scores are available. A
-/// measured intelligence index ≥ `FRONTIER_BENCH_THRESHOLD` supersedes the name heuristic, so
+/// measured intelligence index at or above the frontier bar supersedes the name heuristic, so
 /// nominally-large but measurably-weak old models (Hermes 405B = 9.0) are correctly excluded while
 /// unnamed but high-scoring models are correctly included. Falls back to the name heuristic when
 /// no score exists for the model.
@@ -182,8 +206,8 @@ pub fn is_frontier_b(id: &str, bench: Option<&BenchmarkScores>) -> bool {
     if is_loopback_hosted(id) {
         return false;
     }
-    match bench.and_then(|b| b.score_for(id)) {
-        Some(s) => s.intelligence >= FRONTIER_BENCH_THRESHOLD,
+    match bench.and_then(|b| Some((b, b.score_for(id)?))) {
+        Some((b, s)) => s.intelligence >= frontier_threshold(b),
         None => quality_class(id) == 3,
     }
 }
@@ -405,6 +429,32 @@ pub(crate) fn capability_score_b(
 
 #[cfg(test)]
 mod tests {
+    /// A score of 12 is a weak model on the older scale and a former 24 on v5. The bar has to
+    /// follow the data, because a bundled snapshot and a fresh feed can be on different scales.
+    #[test]
+    fn the_bars_follow_the_scale_of_the_scores() {
+        let id = "openrouter::acme-ranker-1";
+        let scores = |index: f64, version| {
+            let mut b = BenchmarkScores::new();
+            b.insert_estimated_coding("Acme Ranker 1", index, 0.0);
+            b.set_index_version(version);
+            b
+        };
+        for (index, version, frontier, capable) in [
+            (12.0, None, false, true),
+            (12.0, Some(4.3), false, true),
+            (12.0, Some(5.1), true, true),
+            (4.0, None, false, false),
+            (4.0, Some(5.0), false, true),
+            (2.0, Some(5.1), false, false),
+            (20.0, None, true, true),
+        ] {
+            let b = scores(index, version);
+            assert_eq!(is_frontier_b(id, Some(&b)), frontier, "{index} {version:?}");
+            assert_eq!(is_capable_b(id, Some(&b)), capable, "{index} {version:?}");
+        }
+    }
+
     /// Deterministic everywhere: the endpoint predicate, independent of what this machine has
     /// registered. The registry-dependent case can only be exercised where a local provider exists.
     #[test]

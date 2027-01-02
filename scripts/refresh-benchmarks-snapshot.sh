@@ -6,8 +6,9 @@
 #   scripts/refresh-benchmarks-snapshot.sh                 # download the published document
 #   scripts/refresh-benchmarks-snapshot.sh path/to/benchmarks.json   # or use a local copy
 #
-# The document is validated with the same rules as the client (schema 1, 0-100 indices, at least
-# half as many models as the snapshot it replaces) before anything is written.
+# The document is validated with the same rules as the client (schema 1, 0-100 indices) before
+# anything is written. It must also rate at least half as many models as the snapshot it replaces,
+# unless it is on a newer Intelligence Index version; carried-over models do not count.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -45,10 +46,17 @@ for m in models:
     if not isinstance(m.get("name"), str) or not m["name"]:
         sys.exit("refresh-benchmarks-snapshot: a model has no name")
 
+def rated(document):
+    return sum(not m.get("carried", False) for m in document.get("models", []))
+
+
 if dest.exists():
-    previous = len(json.loads(dest.read_text()).get("models", []))
-    if previous and len(models) * 2 < previous:
-        sys.exit(f"refresh-benchmarks-snapshot: {len(models)} models vs {previous} in the current snapshot")
+    current = json.loads(dest.read_text())
+    version = "intelligence_index_version"
+    if doc.get(version) == current.get(version) and rated(doc) * 2 < rated(current):
+        sys.exit(
+            f"refresh-benchmarks-snapshot: {rated(doc)} rated models vs {rated(current)} in the current snapshot"
+        )
 
 dest.write_text(json.dumps(doc, indent=2) + "\n")
 print(f"snapshot refreshed: {len(models)} models")

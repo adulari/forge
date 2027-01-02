@@ -924,12 +924,17 @@ exhaust the plan even while every window is still green. `conserve_decision`
    non-subscription alternative exists for the tier (`has_nonsub_alternative`). The capability
    bar is bench-aware (`is_capable_alternative`): Complex requires a frontier alternative
    (`is_frontier_b`,
-   `crates/forge-mesh/src/capability.rs:168` — measured intelligence ≥
-   `FRONTIER_BENCH_THRESHOLD` = 20.0, `capability.rs:133`, else name-heuristic class 3);
-   Standard requires a capable mid (intelligence ≥ `CAPABLE_BENCH_THRESHOLD` = 8.0,
-   `capability.rs:138`, else class ≥ 2); Trivial always passes. This guard is why conservation
-   never drops a hard task onto a nominally-large but measurably-weak model (Hermes 405B
-   scores 9.0 — fails the frontier bar).
+   `crates/forge-mesh/src/capability.rs` — measured intelligence at or above the frontier bar,
+   else name-heuristic class 3); Standard requires a capable mid (`is_capable_b`, else class ≥ 2);
+   Trivial always passes. The bar depends on the scale the scores are on (§10):
+
+   | Scores | Frontier | Capable mid |
+   |---|---|---|
+   | Intelligence Index v5 and later | `FRONTIER_BENCH_THRESHOLD` = 9.6 | `CAPABLE_BENCH_THRESHOLD` = 2.4 |
+   | before v5, or no version stated | `FRONTIER_BENCH_THRESHOLD_PRE_V5` = 20.0 | `CAPABLE_BENCH_THRESHOLD_PRE_V5` = 8.0 |
+
+   This guard is why conservation never drops a hard task onto a nominally-large but
+   measurably-weak model (Hermes 405B scores 9.0 on the older scale and fails the frontier bar).
 
    Complex adds a second, relative-quality guard. When both a candidate and the best available
    subscription have benchmark data, the candidate must be within
@@ -1344,6 +1349,12 @@ a dataset is cached, ranking uses measured performance instead of the name heuri
 (each roughly 0–70 today): the composite `intelligence` index and the `coding` index. The
 binary fetches + caches them; `BenchmarkScores` is pure data + matching.
 
+**Index scales.** Intelligence Index v5 (2026-10-27) rates the frontier about where v4 did and
+everything below it far lower: on v5.1 Claude Opus 5.5 went from 57.6 to 55, Kimi K3.1 Pro from 55.1
+to 43 and MiMo-V2.6-Pro from 46.3 to 27. `BenchmarkScores` therefore carries the version the source
+states, and absolute bars (§6) are picked by it. Most older models were never rated on v5; the
+mirror keeps them with a converted score and `BenchmarkScores::is_carried` reports it (ADR-0011).
+
 **Matching is the hard part** — AA says "Claude 4.5 Sonnet", Forge says
 `anthropic::claude-sonnet-4-5`, the bridge says `claude-cli::opus`:
 
@@ -1408,7 +1419,8 @@ binary fetches + caches them; `BenchmarkScores` is pure data + matching.
   included) gets an estimate: its intelligence times the median coding/intelligence ratio of the 15
   rated rows closest in intelligence, capped at the best measured coding index
   (`estimate_coding`, `crates/forge-cli/src/benchmarks.rs`). A cache holding such rows is
-  re-fetched daily.
+  re-fetched daily. When no row has one, as in every v5 feed, the estimate comes from a fixed curve
+  and is flagged, and code-heavy work is then judged on the intelligence index.
 - A bridge whose alias names only a tier gets its provider's family word (`claude-cli`/`anthropic`
   → "claude", `codex-cli` → "gpt", `agy-cli` → "gemini"); an alias naming its own family
   (`agy-cli::claude-opus-5-5-high`) does not, because the bridge serves other vendors too.
@@ -1618,7 +1630,7 @@ conservation pull is the tier base × plan factor only. They additionally show `
 ## 14. Keeping this document honest
 
 - `crates/forge-mesh/src/doc_sync.rs::mesh_routing_doc_matches_live_constants` asserts every
-  constant above against the live symbols (BURN_K_*, BENCH_INDEX_DIVISOR, CONSERVE_PENALTY,
+  constant above against the live symbols (BURN_K_*, BENCH_INDEX_DIVISOR, the *_BENCH_THRESHOLD bars, CONSERVE_PENALTY,
   BRIDGE_SUPERSEDE_PENALTY, the full cost_pref table, every bundled burn weight, the nominal
   token mix, and the bare-name override semantics of §13.1). It fails naming the constant, its
   new value, and this file's path.

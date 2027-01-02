@@ -6,7 +6,8 @@ use std::sync::{Arc, Mutex};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 
-use super::mirror::{build_mirror, check_not_shrunk, export_checked, parse_mirror, snapshot};
+use super::carry::Document;
+use super::mirror::{build_checked, build_mirror, check_not_shrunk, parse_mirror, snapshot};
 use super::*;
 
 pub(super) type Handler = Arc<dyn Fn(&str) -> String + Send + Sync>;
@@ -79,13 +80,27 @@ pub(super) async fn serve(handler: Handler) -> Server {
 
 const API_BODY: &str = r#"{"tier":"free","pagination":{"page":1,"page_size":200,"total_pages":1,"has_more":false},"data":[{"name":"Own Key Model","slug":"own-key-model","evaluations":{"artificial_analysis_intelligence_index":50.0,"artificial_analysis_coding_index":60.0}}]}"#;
 
+fn feed(rows: &[Row]) -> Feed {
+    Feed {
+        rows: rows.to_vec(),
+        index_version: None,
+    }
+}
+
+fn mirror_doc(rows: &[Row], source_fetched_at: i64, generated_at: i64) -> Value {
+    build_mirror(
+        &Document::rated(&feed(rows), source_fetched_at),
+        generated_at,
+    )
+}
+
 fn mirror_body(names: &[&str]) -> String {
     let rows: Vec<Row> = names
         .iter()
         .enumerate()
         .map(|(i, n)| (n.to_string(), 40.0 + i as f64, Some(55.0 + i as f64)))
         .collect();
-    build_mirror(&rows, 1_700_000_000, 1_700_000_100).to_string()
+    mirror_doc(&rows, 1_700_000_000, 1_700_000_100).to_string()
 }
 
 fn site_handler(etag: &'static str, names: &'static [&'static str]) -> Handler {
@@ -248,7 +263,7 @@ async fn an_unreachable_mirror_falls_back_to_the_snapshot_once() {
     let ep = endpoints(&dir, &server, None);
     let scores = resolve(&ep, &[], false).await.unwrap();
     let snap = snapshot().expect("bundled snapshot parses");
-    assert_eq!(scores.len(), rows_to_scores(&snap.rows).len());
+    assert_eq!(scores.len(), snap.data.scores().len());
     assert_eq!(cached_source(&ep), Source::Snapshot);
 
     resolve(&ep, &[], false).await.unwrap();
@@ -325,7 +340,7 @@ fn a_cache_written_before_the_mirror_reads_as_an_own_key_cache() {
     std::fs::write(&path, legacy.to_string()).unwrap();
     let cache = load_cache(&path).unwrap();
     assert_eq!(cache.source, Source::OwnKey);
-    assert_eq!(cache.rows[0].2, None);
+    assert_eq!(cache.data.rows[0].2, None);
 }
 
 #[test]
@@ -335,7 +350,7 @@ fn the_export_estimates_missing_coding_and_says_so() {
         ("Claude Opus 5 (max)".into(), 50.8, Some(78.0)),
         ("GPT-6 Sol (max)".into(), 47.5, None),
     ];
-    let doc = build_mirror(&rows, 10, 20);
+    let doc = mirror_doc(&rows, 10, 20);
     assert_eq!(doc["schema"], 1);
     assert_eq!(doc["generated_at"], 20);
     assert_eq!(doc["source_fetched_at"], 10);
@@ -364,13 +379,14 @@ fn the_export_estimates_missing_coding_and_says_so() {
     assert_eq!(measured["coding_estimated"], false);
 
     let back = parse_mirror(&doc.to_string()).unwrap();
-    assert_eq!(back.rows.len(), 3);
-    assert!(back.rows.iter().all(|(_, _, c)| c.is_some()));
+    assert_eq!(back.data.rows.len(), 3);
+    let codings: Vec<_> = back.data.rows.iter().filter_map(|r| r.2).collect();
+    assert_eq!(codings, [78.0, 77.4], "an estimate is not read as measured");
 }
 
 #[test]
 fn a_malformed_or_out_of_range_mirror_is_rejected() {
-    let ok = build_mirror(&[("A".into(), 10.0, Some(20.0))], 1, 1);
+    let ok = mirror_doc(&[("A".into(), 10.0, Some(20.0))], 1, 1);
     assert!(parse_mirror(&ok.to_string()).is_some());
 
     let mut wrong_schema = ok.clone();
@@ -390,47 +406,87 @@ fn a_malformed_or_out_of_range_mirror_is_rejected() {
 
 #[test]
 fn shrinking_by_more_than_half_is_refused() {
-    assert!(check_not_shrunk(100, 100).is_ok());
-    assert!(check_not_shrunk(50, 100).is_ok());
-    assert!(check_not_shrunk(49, 100).is_err());
-    assert!(
-        check_not_shrunk(5, 0).is_ok(),
-        "no previous publish is no baseline"
-    );
+    assert!(check_not_shrunk(100, 100, false).is_ok());
+    assert!(check_not_shrunk(50, 100, false).is_ok());
+    assert!(check_not_shrunk(49, 100, false).is_err());
+    assert!(check_not_shrunk(5, 0, false).is_ok(), "no previous publish");
+    assert!(check_not_shrunk(112, 704, false).is_err());
+    assert!(check_not_shrunk(112, 704, true).is_ok());
+    assert!(check_not_shrunk(55, 704, true).is_err());
 
     let dir = tempfile::tempdir().unwrap();
     let previous = dir.path().join("prev.json");
     let big: Vec<Row> = (0..10)
         .map(|i| (format!("M{i}"), 10.0 + i as f64, Some(20.0)))
         .collect();
-    std::fs::write(&previous, build_mirror(&big, 1, 1).to_string()).unwrap();
-    let small = build_mirror(&big[..3], 2, 2);
-    let err = export_checked(&small, Some(&previous), false)
+    std::fs::write(&previous, mirror_doc(&big, 1, 1).to_string()).unwrap();
+    let small = feed(&big[..3]);
+    let err = build_checked(&small, Some(&previous), false, 2)
         .unwrap_err()
         .to_string();
     assert!(err.contains("refusing to publish"), "{err}");
-    assert_eq!(
-        export_checked(&build_mirror(&big, 2, 2), Some(&previous), false).unwrap(),
-        10
-    );
+    assert!(build_checked(&feed(&big), Some(&previous), false, 2).is_ok());
+    assert!(build_checked(&small, Some(&previous), true, 2).is_ok());
+    assert!(build_checked(&feed(&[]), None, true, 2).is_err());
+}
 
-    std::fs::write(&previous, build_mirror(&big, 1, 1).to_string()).unwrap();
-    assert_eq!(
-        export_checked(&small, Some(&previous), true).unwrap(),
-        3,
-        "allow_shrink bypasses the baseline"
-    );
-    assert!(export_checked(&build_mirror(&[], 1, 1), Some(&previous), true).is_err());
+#[tokio::test]
+async fn a_cache_that_names_no_index_version_is_read_again_without_its_etag() {
+    let dir = tempfile::tempdir().unwrap();
+    let server = serve(site_handler("\"v1\"", &["Mirror A", "Mirror B"])).await;
+    let ep = endpoints(&dir, &server, None);
+    resolve(&ep, &[], false).await.unwrap();
+    let mut doc: Value =
+        serde_json::from_str(&std::fs::read_to_string(&ep.cache).unwrap()).unwrap();
+    doc["schema"] = 2.into();
+    doc["checked_at"] = Value::from(now() - 2 * RETRY_SECS);
+    std::fs::write(&ep.cache, doc.to_string()).unwrap();
 
-    std::fs::write(&previous, "garbage").unwrap();
-    assert!(export_checked(&small, Some(&previous), false).is_ok());
-    assert!(export_checked(&small, Some(&dir.path().join("missing.json")), false).is_ok());
-    assert!(export_checked(&build_mirror(&[], 1, 1), None, false).is_err());
+    resolve(&ep, &[], false).await.unwrap();
+    assert_eq!(server.hits("/mirror"), 2);
+    assert!(
+        !server
+            .last("/mirror")
+            .to_ascii_lowercase()
+            .contains("if-none-match"),
+        "a 304 would keep the unlabelled rows"
+    );
+    resolve(&ep, &[], false).await.unwrap();
+    assert_eq!(server.hits("/mirror"), 2, "once");
+}
+
+#[test]
+fn the_cache_keeps_the_index_version_and_the_carried_models() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("benchmarks.json");
+    let data = Dataset {
+        rows: vec![
+            ("GPT-5.6 Sol (Max)".into(), 31.5, None),
+            ("GPT-6.1 Terra (Max)".into(), 47.0, None),
+        ],
+        index_version: Some(5.1),
+        carried: vec!["GPT-5.6 Sol (Max)".into()],
+    };
+    save_cache(
+        &path,
+        &Entry {
+            data: &data,
+            unrated: &[],
+            source: Source::Mirror,
+            etag: None,
+            data_as_of: None,
+        },
+    );
+    let back = load_cache(&path).unwrap().data;
+    assert_eq!(back.index_version, Some(5.1));
+    let scores = back.scores();
+    assert!(scores.is_carried("codex-oauth::gpt-5.6-sol"));
+    assert!(!scores.is_carried("codex-oauth::gpt-6.1-terra"));
 }
 
 #[test]
 fn the_bundled_snapshot_is_a_valid_mirror_document() {
     let snap = snapshot().expect("snapshot parses and validates");
-    assert!(snap.rows.len() > 50, "{}", snap.rows.len());
+    assert!(snap.data.rows.len() > 50, "{}", snap.data.rows.len());
     assert!(snap.source_fetched_at > 1_700_000_000);
 }

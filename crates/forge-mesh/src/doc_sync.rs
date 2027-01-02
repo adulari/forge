@@ -94,6 +94,29 @@ fn mesh_routing_doc_matches_live_constants() {
     // Bench-index → quality scale mapping (capability.rs).
     assert_doc_states(&doc, "BENCH_INDEX_DIVISOR", capability::BENCH_INDEX_DIVISOR);
 
+    // Conservation bars, per index scale (capability.rs). The closing backtick keeps a name from
+    // matching the line of its `_PRE_V5` twin.
+    for (name, value) in [
+        (
+            "`FRONTIER_BENCH_THRESHOLD`",
+            capability::FRONTIER_BENCH_THRESHOLD,
+        ),
+        (
+            "`CAPABLE_BENCH_THRESHOLD`",
+            capability::CAPABLE_BENCH_THRESHOLD,
+        ),
+        (
+            "`FRONTIER_BENCH_THRESHOLD_PRE_V5`",
+            capability::FRONTIER_BENCH_THRESHOLD_PRE_V5,
+        ),
+        (
+            "`CAPABLE_BENCH_THRESHOLD_PRE_V5`",
+            capability::CAPABLE_BENCH_THRESHOLD_PRE_V5,
+        ),
+    ] {
+        assert_doc_states(&doc, name, value);
+    }
+
     // Conservation demotion (catalog.rs).
     assert_doc_states(&doc, "CONSERVE_PENALTY", catalog::CONSERVE_PENALTY);
 

@@ -802,11 +802,12 @@ pub(crate) enum Command {
         /// mirror document to PATH instead of showing scores.
         #[arg(long, hide = true, value_name = "PATH")]
         export_mirror: Option<std::path::PathBuf>,
-        /// With `--export-mirror`: the previously published document, to reject a truncated feed.
+        /// With `--export-mirror`: the previously published document, to reject a truncated feed
+        /// and to keep the models the feed no longer rates.
         #[arg(long, hide = true, value_name = "PATH", requires = "export_mirror")]
         previous: Option<std::path::PathBuf>,
-        /// With `--previous`: publish even when the feed holds under half the previous
-        /// document's models (the feed legitimately shrank, e.g. AA retired model variants).
+        /// With `--previous`: publish even when the feed rates under half the models the previous
+        /// document rated, or too few to convert the ones it dropped (those are then left out).
         #[arg(long, hide = true, requires = "previous")]
         allow_shrink: bool,
     },

@@ -22,7 +22,7 @@ fn bench_band(score: Option<f64>) -> i64 {
 }
 
 use crate::bench::BenchmarkScores;
-use crate::capability::{capability_score_b, is_frontier_b, CAPABLE_BENCH_THRESHOLD};
+use crate::capability::{capability_score_b, is_capable_b, is_frontier_b};
 use crate::pricing::Pricing;
 
 /// Discovered `provider::model` ids the user can actually use right now.
@@ -470,10 +470,7 @@ fn conserve_probability(tier: TaskTier, fraction: f64, plan: &str, code_heavy: b
 fn is_capable_alternative(id: &str, tier: TaskTier, bench: Option<&BenchmarkScores>) -> bool {
     match tier {
         TaskTier::Complex => is_frontier_b(id, bench),
-        TaskTier::Standard => match bench.and_then(|b| b.score_for(id)) {
-            Some(s) => s.intelligence >= CAPABLE_BENCH_THRESHOLD,
-            None => crate::capability::quality_class(id) >= 2,
-        },
+        TaskTier::Standard => is_capable_b(id, bench),
         TaskTier::Trivial => true,
     }
 }
@@ -941,6 +938,10 @@ impl ModelCatalog {
             .as_ref()
             .and_then(|bench| bench.score_for(model))
             .map(|score| (score.intelligence, score.coding))
+    }
+
+    pub(crate) fn is_capable(&self, model: &str) -> bool {
+        is_capable_b(model, self.bench.as_ref())
     }
 
     /// The model's measured effort ladder, weakest rung first. Empty when the benchmark source
