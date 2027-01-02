@@ -4,7 +4,8 @@
 
 Suite: `crates/forge-cli/tests/fixtures/nav-suite`. Same pinned model in every arm, 3 attempts per
 task. Arms: `off` (`FORGE_HARNESS__LSP_NAV=false`), `deferred` (`=true`), and, only if the model
-never calls a deferred tool, `promoted` (`=true` with `mesh.lean_core_extra = ["lsp"]`).
+never calls a deferred tool, `promoted` (`=true` with
+`mesh.lean_core_extra = ["lsp", "rename_symbol"]`; `lsp` alone cannot help the rename tasks).
 
 Default-on needs all of these, comparing an arm with `off` on the same tasks:
 

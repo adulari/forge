@@ -295,3 +295,52 @@ fn bench_recall_hard_scenario_runs_against_the_mock_and_reports_compaction_stats
         assert!(ids.contains(&expected), "{expected} missing from {ids:?}");
     }
 }
+
+#[test]
+fn every_navigation_task_fails_untouched_and_passes_with_its_reference_solution() {
+    let suite = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/nav-suite");
+    let mut tasks: Vec<PathBuf> = std::fs::read_dir(&suite)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .filter(|path| path.join("instruction.md").is_file())
+        .collect();
+    tasks.sort();
+    assert_eq!(tasks.len(), 7);
+    let tmp = tempfile::tempdir().unwrap();
+    for task in tasks {
+        let name = task.file_name().unwrap().to_str().unwrap();
+        let ws = tmp.path().join(name);
+        std::fs::create_dir(&ws).unwrap();
+        let script = |file: &str| {
+            Command::new("bash")
+                .arg(task.join(file))
+                .current_dir(&ws)
+                .env("TASK_DIR", &task)
+                .env("WORKSPACE", &ws)
+                .output()
+                .unwrap()
+        };
+        let setup = || {
+            let out = script("setup.sh");
+            let stderr = String::from_utf8_lossy(&out.stderr);
+            assert!(out.status.success(), "{name}: {stderr}");
+        };
+        setup();
+        let untouched = script("test.sh");
+        let stderr = String::from_utf8_lossy(&untouched.stderr);
+        assert_eq!(untouched.status.code(), Some(1), "{name}: {stderr}");
+        assert!(stderr.contains("FAIL: "), "{name}: {stderr}");
+
+        setup();
+        let solve = Command::new("python3")
+            .arg(suite.join("gen.py"))
+            .args(["solve", name])
+            .arg(&ws)
+            .status()
+            .unwrap();
+        assert!(solve.success(), "{name}");
+        let solved = script("test.sh");
+        let stderr = String::from_utf8_lossy(&solved.stderr);
+        assert!(solved.status.success(), "{name}: {stderr}");
+    }
+}
