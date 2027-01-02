@@ -10,7 +10,7 @@
 //! order doesn't matter, try an exact set match, then fall back to best token-overlap that shares a
 //! family word. Unmatched models just fall back to the heuristic — no wrong guess is forced.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use forge_types::EffortLevel;
 use serde::{Deserialize, Serialize};
@@ -217,6 +217,13 @@ pub struct BenchmarkScores {
     /// models the source rated at more than one rung get an entry worth routing on.
     #[serde(default)]
     by_effort: HashMap<String, Vec<(BenchEffort, BenchScore)>>,
+    /// The source's index version, when it states one. Data from before v5 does not.
+    #[serde(default)]
+    index_version: Option<f64>,
+    /// Rows the source no longer rates, keyed like `by_canon`: their score is an older one
+    /// converted to the current scale.
+    #[serde(default)]
+    carried: HashSet<String>,
 }
 
 impl BenchmarkScores {
@@ -230,6 +237,27 @@ impl BenchmarkScores {
 
     pub fn len(&self) -> usize {
         self.entries.len()
+    }
+
+    pub fn set_index_version(&mut self, version: Option<f64>) {
+        self.index_version = version;
+    }
+
+    /// Whether the scores are on the Intelligence Index v5 scale, which rates everything below the
+    /// frontier far lower than v4 did. The two scales must never be held to the same absolute bar.
+    pub(crate) fn is_v5_scale(&self) -> bool {
+        self.index_version.is_some_and(|v| v >= 5.0)
+    }
+
+    /// Mark the model behind a source row as no longer rated by the source.
+    pub fn mark_carried(&mut self, name: &str) {
+        self.carried.insert(canon(&tokens(name)));
+    }
+
+    /// Whether the score used for a Forge id is carried over from an older index version.
+    pub fn is_carried(&self, id: &str) -> bool {
+        self.resolve_key(id)
+            .is_some_and(|key| self.carried.contains(&key))
     }
 
     /// Record one source row under `name` (the source's model name or slug, e.g. "Claude 4.5
@@ -679,6 +707,12 @@ fn canon(toks: &[String]) -> String {
     words.dedup();
     let nums: Vec<&str> = toks.iter().map(String::as_str).filter(is_num).collect();
     format!("{}#{}", words.join("-"), nums.join("."))
+}
+
+/// What one source row measures: the model's canonical key and the effort rung in its name. Two rows
+/// with the same key are the same measurement however the source spells them.
+pub fn source_row_key(name: &str) -> (String, Option<BenchEffort>) {
+    (canon(&tokens(name)), BenchEffort::from_source_name(name))
 }
 
 #[cfg(test)]

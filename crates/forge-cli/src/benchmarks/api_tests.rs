@@ -36,9 +36,11 @@ async fn follows_pages_and_sends_the_key() {
         }
     }))
     .await;
-    let rows = fetch_api(&format!("{}/free", server.base), "k")
+    let feed = fetch_api(&format!("{}/free", server.base), "k")
         .await
         .unwrap();
+    assert_eq!(feed.index_version, Some(5.0));
+    let rows = feed.rows;
     let names: Vec<_> = rows.iter().map(|r| r.0.as_str()).collect();
     assert_eq!(names, ["A", "B", "C"]);
     assert!(
@@ -133,7 +135,8 @@ async fn a_rate_limited_page_is_retried_after_the_advertised_wait() {
     .await;
     let rows = fetch_api(&format!("{}/free", server.base), "k")
         .await
-        .unwrap();
+        .unwrap()
+        .rows;
     assert_eq!(rows.len(), 1);
     assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 3);
 }

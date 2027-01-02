@@ -4,12 +4,13 @@ use std::path::Path;
 
 use serde_json::{json, Value};
 
-use super::{now, Row, LEGACY_CACHE_PATH};
+use super::{now, Dataset, LEGACY_CACHE_PATH};
 
 /// Bumped when the on-disk shape changes meaning. Version 1 wrote the intelligence index into
-/// `coding` for rows without a coding index, so its coding values cannot be trusted. The source,
-/// ETag and timestamp fields added with the mirror are optional, so they did not need a bump.
-pub(super) const CACHE_SCHEMA: i64 = 2;
+/// `coding` for rows without a coding index, so its coding values cannot be trusted. Version 2 did
+/// not record the index version, so nothing says which scale its scores are on. The source, ETag and
+/// timestamp fields added with the mirror are optional, so they did not need a bump.
+pub(super) const CACHE_SCHEMA: i64 = 3;
 
 /// Where the cached rows came from. A legacy cache with no `source` was always fetched with the
 /// user's own key, the only path that existed then.
@@ -51,12 +52,13 @@ impl Source {
 /// (so an unlisted model — e.g. a local ollama one — doesn't trigger a fetch on every run), and
 /// the timing needed to decide when to ask again.
 pub(super) struct Cache {
-    pub rows: Vec<Row>,
+    pub data: Dataset,
     pub unrated: Vec<String>,
     /// Seconds since the data was last fetched or confirmed current.
     pub age: i64,
     pub source: Source,
-    /// `(url, etag)` of the mirror response the rows came from.
+    /// `(url, etag)` of the mirror response the rows came from. Absent on an old-schema cache: a 304
+    /// would confirm rows that lack what the current schema records.
     pub etag: Option<(String, String)>,
     /// When the feed itself was read from Artificial Analysis (unix seconds).
     pub data_as_of: i64,
@@ -65,7 +67,7 @@ pub(super) struct Cache {
 }
 
 pub(super) struct Entry<'a> {
-    pub rows: &'a [Row],
+    pub data: &'a Dataset,
     pub unrated: &'a [String],
     pub source: Source,
     pub etag: Option<(&'a str, &'a str)>,
@@ -90,15 +92,16 @@ pub(super) fn load_cache(path: &Path) -> Option<Cache> {
             Some((name, intel, coding))
         })
         .collect();
-    let unrated = v
-        .get("unrated")
-        .and_then(Value::as_array)
-        .map(|a| {
-            a.iter()
-                .filter_map(|x| x.as_str().map(str::to_string))
-                .collect()
-        })
-        .unwrap_or_default();
+    let names = |key: &str| -> Vec<String> {
+        v.get(key)
+            .and_then(Value::as_array)
+            .map(|a| {
+                a.iter()
+                    .filter_map(|x| x.as_str().map(str::to_string))
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
     let source = v
         .get("source")
         .and_then(Value::as_str)
@@ -108,12 +111,16 @@ pub(super) fn load_cache(path: &Path) -> Option<Cache> {
         v.get("etag_url").and_then(Value::as_str),
         v.get("etag").and_then(Value::as_str),
     ) {
-        (Some(url), Some(tag)) => Some((url.to_string(), tag.to_string())),
+        (Some(url), Some(tag)) if current => Some((url.to_string(), tag.to_string())),
         _ => None,
     };
     Some(Cache {
-        rows,
-        unrated,
+        data: Dataset {
+            rows,
+            index_version: v.get("intelligence_index_version").and_then(Value::as_f64),
+            carried: names("carried"),
+        },
+        unrated: names("unrated"),
         // An old-schema cache is served until the refetch replaces it, but always refetched.
         age: if current { now() - fetched } else { i64::MAX },
         source,
@@ -131,6 +138,7 @@ pub(super) fn load_cache(path: &Path) -> Option<Cache> {
 
 pub(super) fn save_cache(path: &Path, e: &Entry<'_>) {
     let models: Vec<Value> = e
+        .data
         .rows
         .iter()
         .map(|(n, i, c)| json!({ "name": n, "intelligence": i, "coding": c }))
@@ -144,6 +152,8 @@ pub(super) fn save_cache(path: &Path, e: &Entry<'_>) {
         "source": e.source.as_str(),
         "models": models,
         "unrated": e.unrated,
+        "intelligence_index_version": e.data.index_version,
+        "carried": e.data.carried,
     });
     if let Some((url, tag)) = e.etag {
         doc["etag_url"] = json!(url);

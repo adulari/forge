@@ -1392,13 +1392,10 @@ impl HeuristicRouter {
         let mut capable_free: Vec<String> = free
             .iter()
             .filter(|model| {
-                self.catalog()
-                    .as_deref()
-                    .and_then(|catalog| catalog.benchmark_for(model))
-                    .map_or_else(
-                        || capability::quality_class(model) >= 2,
-                        |(intelligence, _)| intelligence >= capability::CAPABLE_BENCH_THRESHOLD,
-                    )
+                self.catalog().as_deref().map_or_else(
+                    || capability::quality_class(model) >= 2,
+                    |catalog| catalog.is_capable(model),
+                )
             })
             .cloned()
             .collect();

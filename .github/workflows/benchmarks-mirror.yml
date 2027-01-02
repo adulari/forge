@@ -19,7 +19,11 @@ on:
   workflow_dispatch:
     inputs:
       allow_shrink:
-        description: "Publish even if the feed holds under half the previously published models (use once after AA retires model variants)"
+        description: "Publish even if the feed rates under half the models rated before, or too few to convert the ones it dropped"
+        type: boolean
+        default: false
+      dry_run:
+        description: "Build the document and attach it to the run instead of publishing it"
         type: boolean
         default: false
 
@@ -86,19 +90,36 @@ jobs:
         if: steps.gate.outputs.run == 'true'
         run: |
           mkdir -p previous out
-          gh release download "$RELEASE_TAG" --pattern "$ASSET" --dir previous --clobber \
-            || echo "No previous publish; the shrink check is skipped."
+          # The published document is the only copy of the models Artificial Analysis no longer
+          # rates, so a failed download must stop the run: publishing without it would lose them.
+          # Only when there is no asset (a first publish, or an upload that died halfway) does the
+          # bundled snapshot take its place.
+          assets="$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases" \
+            --jq '.[] | select(.tag_name == env.RELEASE_TAG) | .assets[].name')"
+          if grep -qxF "$ASSET" <<<"$assets"; then
+            gh release download "$RELEASE_TAG" --pattern "$ASSET" --dir previous --clobber
+          else
+            echo "::warning::no published $ASSET; starting from the bundled snapshot"
+            cp crates/forge-cli/data/benchmarks-snapshot.json "previous/$ASSET"
+          fi
 
       - name: Fetch, transform and validate
         if: steps.gate.outputs.run == 'true'
         run: |
-          args=(--export-mirror "out/$ASSET")
-          if [ -f "previous/$ASSET" ]; then args+=(--previous "previous/$ASSET"); fi
+          args=(--export-mirror "out/$ASSET" --previous "previous/$ASSET")
           if [ "${{ inputs.allow_shrink }}" = "true" ]; then args+=(--allow-shrink); fi
           target/debug/forge benchmarks "${args[@]}"
 
+      - name: Attach the document to the run
+        if: steps.gate.outputs.run == 'true' && inputs.dry_run
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: benchmarks
+          path: out/benchmarks.json
+          retention-days: 14
+
       - name: Publish to the rolling release
-        if: steps.gate.outputs.run == 'true'
+        if: steps.gate.outputs.run == 'true' && !inputs.dry_run
         run: |
           if ! gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
             gh release create "$RELEASE_TAG" \

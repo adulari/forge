@@ -542,8 +542,15 @@ pub(crate) async fn benchmarks_cmd(
     for (id, score) in rows {
         match score {
             Some(s) => println!(
-                "  {:<40} intelligence {:>5.1}  coding {:>5.1}",
-                id, s.intelligence, s.coding
+                "  {:<40} intelligence {:>5.1}  coding {:>5.1}{}",
+                id,
+                s.intelligence,
+                s.coding,
+                if scores.is_carried(&id) {
+                    "  (older rating, converted)"
+                } else {
+                    ""
+                }
             ),
             None => println!("  {:<40} —  (heuristic fallback)", id),
         }

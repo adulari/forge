@@ -4,6 +4,7 @@
 //! the keyless Forge mirror, the snapshot bundled into the binary. Best-effort throughout: when
 //! none yields data the mesh falls back to its family-name heuristic.
 
+mod carry;
 mod mirror;
 mod store;
 
@@ -62,6 +63,34 @@ fn now() -> i64 {
 /// One parsed row: (source model name/slug, intelligence index, coding index), each 0–100. The
 /// coding index is `None` where the source has not published it.
 type Row = (String, f64, Option<f64>);
+
+/// What the Artificial Analysis API returned.
+#[derive(Debug)]
+struct Feed {
+    rows: Vec<Row>,
+    /// The Intelligence Index version the scores are on (`5.1`), as the API states it.
+    index_version: Option<f64>,
+}
+
+/// Rows to rank on, with the scale they are on. `carried` names the models whose score is an older
+/// one converted to that scale.
+#[derive(Clone, Debug, Default)]
+struct Dataset {
+    rows: Vec<Row>,
+    index_version: Option<f64>,
+    carried: Vec<String>,
+}
+
+impl Dataset {
+    fn scores(&self) -> BenchmarkScores {
+        let mut b = rows_to_scores(&self.rows);
+        b.set_index_version(self.index_version);
+        for name in &self.carried {
+            b.mark_carried(name);
+        }
+        b
+    }
+}
 
 /// Recursively find a numeric field by key anywhere within a model entry (the API nests the
 /// indices under an `evaluations`-style object in some versions, flat in others).
@@ -150,6 +179,10 @@ const CODING_NEIGHBOURS: usize = 15;
 /// strictly increasing with an asymptote of `A` (< 100), so distinct intelligence values never tie
 /// and no model reaches the ceiling. Above the fitted range (intelligence > 53.4) it is an
 /// extrapolation. Refit it only from a feed that has real coding indices again.
+///
+/// That was the pre-v5 scale. There is nothing to refit it to for v5, where AA publishes no coding
+/// index at all, and no decision depends on it: an estimate from this curve is flagged, and
+/// `BenchScore::quality` then judges code-heavy work on intelligence. It only fills the number shown.
 const CODING_CURVE_A: f64 = 82.571_280_864_472_27;
 const CODING_CURVE_B: f64 = 23.450_370_185_830_376;
 const CODING_CURVE_D: f64 = 1.408_143_850_181_171_2;
@@ -230,8 +263,9 @@ fn rows_to_scores(rows: &[Row]) -> BenchmarkScores {
 /// Fetch every page of the list and parse the combined entries (the 0–1 vs 0–100 scale is decided
 /// over the whole dataset, so pages are merged before parsing). Errors name the HTTP status or the
 /// schema problem so a retired or changed endpoint is diagnosable from the workflow log.
-async fn fetch_api(url: &str, key: &str) -> Result<Vec<Row>, String> {
+async fn fetch_api(url: &str, key: &str) -> Result<Feed, String> {
     let client = forge_provider::bundled_http_client();
+    let mut index_version = None;
     let mut entries: Vec<Value> = Vec::new();
     for page in 1..=MAX_PAGES {
         let sep = if url.contains('?') { '&' } else { '?' };
@@ -272,6 +306,8 @@ async fn fetch_api(url: &str, key: &str) -> Result<Vec<Row>, String> {
         }
         let v: Value = serde_json::from_str(&body)
             .map_err(|e| format!("{url} (page {page}) returned a body that is not JSON: {e}"))?;
+        index_version =
+            index_version.or_else(|| v.get("intelligence_index_version").and_then(Value::as_f64));
         match v
             .get("data")
             .and_then(Value::as_array)
@@ -299,7 +335,10 @@ async fn fetch_api(url: &str, key: &str) -> Result<Vec<Row>, String> {
             "{url} returned {total} entries but none had a name and `artificial_analysis_intelligence_index`; the response schema changed"
         ));
     }
-    Ok(rows)
+    Ok(Feed {
+        rows,
+        index_version,
+    })
 }
 
 /// Where each source lives. Production values come from [`Endpoints::live`]; tests point them at
@@ -366,7 +405,7 @@ pub async fn ensure(
 
 async fn resolve(ep: &Endpoints, model_ids: &[String], force: bool) -> Option<BenchmarkScores> {
     let cached = load_cache(&ep.cache);
-    let cached_scores = cached.as_ref().map(|c| rows_to_scores(&c.rows));
+    let cached_scores = cached.as_ref().map(|c| c.data.scores());
     let has_new_model = |c: &Cache| {
         model_ids.iter().any(|m| {
             !c.unrated.contains(m)
@@ -386,7 +425,7 @@ async fn resolve(ep: &Endpoints, model_ids: &[String], force: bool) -> Option<Be
                 Some(c) if c.source != Source::OwnKey => may_retry(c),
                 Some(c) => {
                     c.age > SAFETY_TTL_SECS
-                        || (c.age > PARTIAL_TTL_SECS && partly_rated(&c.rows))
+                        || (c.age > PARTIAL_TTL_SECS && partly_rated(&c.data.rows))
                         || has_new_model(c)
                 }
             };
@@ -394,12 +433,17 @@ async fn resolve(ep: &Endpoints, model_ids: &[String], force: bool) -> Option<Be
             let fetched = fetch_api(&ep.api_url, key)
                 .await
                 .map_err(|e| tracing::debug!("benchmark API: {e}"));
-            if let Ok(rows) = fetched {
-                let scores = rows_to_scores(&rows);
+            if let Ok(feed) = fetched {
+                let data = Dataset {
+                    rows: feed.rows,
+                    index_version: feed.index_version,
+                    carried: Vec::new(),
+                };
+                let scores = data.scores();
                 save_cache(
                     &ep.cache,
                     &Entry {
-                        rows: &rows,
+                        data: &data,
                         unrated: &unmatched(model_ids, &scores),
                         source: Source::OwnKey,
                         etag: None,
@@ -430,11 +474,11 @@ async fn resolve(ep: &Endpoints, model_ids: &[String], force: bool) -> Option<Be
             .and_then(|c| c.etag.as_ref());
         match mirror::fetch_mirror(&ep.mirror_urls, etag).await {
             Some(mirror::Fetched::Fresh { mirror, url, etag }) => {
-                let scores = rows_to_scores(&mirror.rows);
+                let scores = mirror.data.scores();
                 save_cache(
                     &ep.cache,
                     &Entry {
-                        rows: &mirror.rows,
+                        data: &mirror.data,
                         unrated: &unmatched(model_ids, &scores),
                         source: Source::Mirror,
                         etag: etag.as_deref().map(|t| (url.as_str(), t)),
@@ -463,11 +507,11 @@ async fn resolve(ep: &Endpoints, model_ids: &[String], force: bool) -> Option<Be
     // Nothing cached and nothing reachable: seed the cache from the bundled snapshot so the next
     // run does not wait on the network again before the retry interval has passed.
     let snap = mirror::snapshot()?;
-    let scores = rows_to_scores(&snap.rows);
+    let scores = snap.data.scores();
     save_cache(
         &ep.cache,
         &Entry {
-            rows: &snap.rows,
+            data: &snap.data,
             unrated: &unmatched(model_ids, &scores),
             source: Source::Snapshot,
             etag: None,
@@ -489,8 +533,13 @@ fn fmt_age(secs: i64) -> String {
 /// One line for `forge benchmarks`: which source the scores in use came from and how old they are.
 pub(crate) fn provenance_line() -> Option<String> {
     let c = load_cache(&cache_path())?;
+    let index = c
+        .data
+        .index_version
+        .map(|v| format!(" · Intelligence Index v{v:.1}"))
+        .unwrap_or_default();
     Some(format!(
-        "source: {} · data from {} ago",
+        "source: {} · data from {} ago{index}",
         c.source.label(),
         fmt_age(now() - c.data_as_of)
     ))
@@ -498,6 +547,8 @@ pub(crate) fn provenance_line() -> Option<String> {
 
 #[cfg(test)]
 mod api_tests;
+#[cfg(test)]
+mod carry_tests;
 #[cfg(test)]
 mod ensure_tests;
 
