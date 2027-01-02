@@ -17,3 +17,7 @@ Default-on needs all of these, comparing an arm with `off` on the same tasks:
 4. **No cost elsewhere:** neither median is more than 15% higher.
 
 Python runs first. If no arm calls the tools there, the Rust and TypeScript tasks are not run.
+
+Fixed before the first run: model `gemini::gemini-3.8-flash`, and the released Forge 2.31.0 for
+Python. That release has `lsp` for Python but not `rename_symbol`, TypeScript or Rust, which need a
+build of `main`; so in the Python rename task the tool under test is `lsp references`.
